@@ -1,0 +1,12 @@
+/* Video Studio in Snappy: the editor fills the stage; the live layer's roles (--sn-*) style the rest. */
+html, body { height: 100%; }
+body { margin: 0; display: flex; flex-direction: column; background: var(--sn-bg, Canvas); color: var(--sn-ink, CanvasText); }
+.top { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--sn-line, #ddd); }
+.top-words { flex: 1; min-width: 0; }
+.top h1 { margin: 0; font-size: var(--sn-type-heading, .9375rem); font-weight: 600; }
+.sub { margin: 2px 0 0; color: var(--sn-ink-2, #666); font-size: var(--sn-type-footnote, .8125rem); }
+.stage { flex: 1; min-height: 0; display: flex; }
+.editor { flex: 1; width: 100%; height: 100%; border: 0; background: transparent; }
+.empty { margin: auto; display: flex; flex-direction: column; gap: 8px; align-items: center; text-align: center; max-width: 420px; padding: 24px; color: var(--sn-ink-2, #666); }
+.empty strong { color: var(--sn-ink, inherit); font-size: var(--sn-type-heading, .9375rem); }
+.card.ghost { width: 100%; }

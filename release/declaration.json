@@ -1,0 +1,6 @@
+{
+  "db": { "rules": [{ "path": "", "write": "admin" }] },
+  "room": {},
+  "sample": {},
+  "downloads": {}
+}

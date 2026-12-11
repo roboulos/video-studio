@@ -1,0 +1,60 @@
+/* Video Studio's own tokens on top of the kit: the canvas behind the video, the brand dot, speaker inks. */
+:root { --vs-canvas: color-mix(in oklab, var(--sn-bg-page) 88%, var(--sn-text-tertiary)); --vs-brand: #7161e0; }
+@media (prefers-color-scheme: dark) { :root { --vs-canvas: #121212; } }
+.vs-boot { height: 100dvh; background: var(--vs-canvas); }
+/* The preview in fullscreen: black around the frame, and the frame as large as the screen allows. */
+[data-canvas-stage]:fullscreen { background: #000; --vs-cap: 100000px; }
+
+/* The script: words a person selects, cuts, and follows while it plays. */
+.vs-w { border-radius: 3px; transition: background-color 120ms var(--sn-ease-out), color 120ms var(--sn-ease-out); cursor: text; }
+.vs-w:hover { background: color-mix(in oklab, var(--sn-text-primary) 6%, transparent); }
+.vs-w[data-filler="true"] { color: var(--sn-warning); text-decoration: underline dotted; text-underline-offset: 3px; }
+.vs-w[data-cut="true"] { color: var(--sn-text-tertiary); text-decoration: line-through; text-decoration-color: var(--sn-danger); background: color-mix(in oklab, var(--sn-danger) 6%, transparent); }
+.vs-w[data-sel="true"] { background: color-mix(in oklab, var(--sn-info) 20%, transparent); border-radius: 0; }
+.vs-w[data-now="true"] { background: color-mix(in oklab, var(--sn-text-primary) 10%, transparent); }
+.vs-w[data-hit="true"] { background: color-mix(in oklab, var(--sn-warning) 28%, transparent); }
+.vs-w[data-hit-now="true"] { background: color-mix(in oklab, var(--sn-warning) 55%, transparent); color: var(--sn-text-primary); }
+/* A proposed cut: the agent's colour at low strength and a dotted underline. It is not the mark of a cut. */
+.vs-w[data-proposed] { background: color-mix(in oklab, var(--sn-claude) 10%, transparent); text-decoration: underline dotted; text-decoration-color: var(--sn-claude); text-underline-offset: 4px; border-radius: 0; }
+.vs-w[data-proposed][data-current="true"] { background: color-mix(in oklab, var(--sn-claude) 24%, transparent); }
+/* The label of a proposal: one line of its own over the first word, with the reason and the two buttons. */
+.vs-proposal { display: flex; align-items: center; gap: 6px; width: 100%; margin: 4px 0 2px; padding: 2px 3px 2px 8px; border-radius: 8px; font-size: 12px; line-height: 18px; cursor: default;
+  background: color-mix(in oklab, var(--sn-claude) 7%, transparent); border: 1px dotted color-mix(in oklab, var(--sn-claude) 55%, transparent); }
+.vs-proposal[data-current="true"] { background: color-mix(in oklab, var(--sn-claude) 15%, transparent); border: 1px solid var(--sn-claude); }
+.vs-w[data-claude="true"] { background: var(--sn-claude-pending); box-shadow: inset 0 -1.5px 0 var(--sn-claude); }
+
+/* The live layer (shared-layer.md section 9: one design system). The comment colour role is --sn-comment and the
+   agent's colour role is --sn-claude, both from the kit in index.css. No other colour stands for a comment or the agent. */
+.vs-w[data-comment="true"]:not([data-sel="true"]) { background: var(--sn-comment-soft); border-radius: 0; }
+.vs-pin { display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; margin: 0 3px 0 0; vertical-align: -3px; border-radius: 50% 50% 50% 3px; position: relative; cursor: pointer;
+  background: var(--sn-comment); color: #141413; box-shadow: var(--sn-shadow-sm); transition: transform 120ms var(--sn-ease-out); }
+.vs-pin svg { width: 10px; height: 10px; }
+.vs-pin:hover, .vs-pin[data-open="true"] { transform: scale(1.12); }
+.vs-pin:focus-visible, .vs-pin-time:focus-visible { outline: 2px solid var(--sn-info); outline-offset: 2px; }
+/* The card of a timeline pin: who wrote the comment, its text and its words, above the pin. */
+.vs-pin-card { position: fixed; z-index: 60; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; pointer-events: none; background: var(--sn-bg-raised); color: var(--sn-text-primary); border: 1px solid var(--sn-border); box-shadow: var(--sn-shadow-popover); }
+.vs-pin-time { position: absolute; top: calc(var(--vs-film-top, 22px) - 8px); height: 7px; z-index: 15; border-radius: 4px; cursor: pointer; background: var(--sn-comment); box-shadow: 0 0 0 1px color-mix(in oklab, var(--sn-comment-active) 60%, transparent); }
+.vs-pin-time[data-kind="moment"] { top: calc(var(--vs-film-top, 22px) - 10px); width: 10px; height: 10px; border-radius: 50%; }
+.vs-pin-time[data-open="true"] { background: var(--sn-comment-active); }
+/* An answer of the agent that the person did not open yet: a dot in the agent's colour. */
+.vs-pin[data-new="true"]::after, .vs-pin-time[data-new="true"]::after { content: ""; position: absolute; top: -3px; right: -3px; width: 7px; height: 7px; border-radius: 50%; background: var(--sn-claude); box-shadow: 0 0 0 1.5px var(--sn-bg-surface); }
+/* A part that the agent holds (the step of its plan that it is on): the agent's colour with a soft shimmer, the
+   label of the step at the first word, and the same span on the timeline. The shimmer stops under reduced motion. */
+@keyframes vs-held { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.vs-w[data-held="claude"] { background-image: linear-gradient(90deg, color-mix(in oklab, var(--sn-claude) 10%, transparent) 0, color-mix(in oklab, var(--sn-claude) 26%, transparent) 50%, color-mix(in oklab, var(--sn-claude) 10%, transparent) 100%); background-size: 200% 100%; animation: vs-held var(--sn-dur-shimmer) linear infinite; }
+.vs-w[data-held="claude"] { border-radius: 0; box-shadow: inset 0 -1.5px 0 var(--sn-claude); }
+.vs-held-label { display: inline-block; margin: 0 4px 0 0; padding: 0 7px; vertical-align: 2px; border-radius: 999px; font-size: 10.5px; line-height: 16px; font-weight: 600; white-space: nowrap; cursor: default; background: var(--sn-claude); color: var(--sn-on-accent); }
+/* On the timeline the held part is a filled band at 18 % of the agent's colour over the film (40 px), the sound
+   (8 + 46 px) and the sentences (8 + 26 px), with a solid edge and the label of its step at its foot. */
+.vs-held-span { position: absolute; top: calc(var(--vs-film-top, 22px) - 4px); height: 136px; z-index: 12; border-radius: 6px; pointer-events: none; background-color: color-mix(in srgb, var(--sn-claude) 18%, transparent); box-shadow: inset 0 0 0 1.5px var(--sn-claude); }
+.vs-held-span-label { position: absolute; left: 4px; bottom: 3px; max-width: calc(100% - 8px); overflow: hidden; text-overflow: ellipsis; padding: 0 6px; border-radius: 999px; font-size: 10.5px; line-height: 16px; font-weight: 600; white-space: nowrap; background: var(--sn-claude); color: var(--sn-on-accent); }
+@media (prefers-reduced-motion: reduce) { .vs-w[data-held="claude"] { animation: none; } }
+
+/* Claude's edits arrive with a mark that fades. */
+@keyframes vs-arrive { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: none; } }
+.vs-arrive { animation: vs-arrive 420ms var(--sn-ease-out) both; }
+@keyframes vs-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+.vs-pending { animation: vs-pulse 1.6s ease-in-out infinite; }
+@keyframes vs-shimmer { from { background-position: -400px 0; } to { background-position: 400px 0; } }
+.vs-shimmer { background: linear-gradient(90deg, var(--muted) 0, color-mix(in oklab, var(--muted) 40%, var(--card)) 50%, var(--muted) 100%); background-size: 800px 100%; animation: vs-shimmer 1.6s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .vs-arrive, .vs-pending, .vs-shimmer { animation: none; } }

@@ -1,0 +1,32 @@
+{
+  "capabilities": [
+    "db",
+    "downloads",
+    "room",
+    "sample"
+  ],
+  "contract": "0.2.99",
+  "entry": "index.html",
+  "files": [
+    "SKILL.md",
+    "app.css",
+    "app.js",
+    "index.html",
+    "live/live.css",
+    "live/live.js",
+    "reference/camera-edits.md",
+    "reference/cameras.md",
+    "reference/clips.md",
+    "reference/comment-asks.md",
+    "reference/craft.md",
+    "reference/effects.md",
+    "reference/languages.md",
+    "reference/mistakes.md",
+    "reference/questions.md",
+    "reference/subtitles.md",
+    "reference/view.md"
+  ],
+  "name": "1796972023-ea56",
+  "skill": "SKILL.md",
+  "type_name": "video-studio"
+}

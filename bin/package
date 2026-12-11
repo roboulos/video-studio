@@ -1,0 +1,12 @@
+#!/bin/bash
+# Writes the installable package: the committed files only (no node_modules, no .venv), at ~/.video-studio/release/<version>.
+# Snappy installs at most 20000 files and 64 MiB; Claude Code copies the folder it is given.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+[ -z "$(git status --porcelain -- . ':!ui/node_modules')" ] || { echo "commit first: the package is the committed tree" >&2; exit 1; }
+VERSION="$(/usr/bin/python3 -c 'import json; print(json.load(open("plugin.json"))["version"])')"
+OUT="$HOME/.video-studio/release/$VERSION"
+rm -rf "$OUT" && mkdir -p "$OUT"
+git archive HEAD | tar -x -C "$OUT"
+echo "$OUT"

@@ -1,0 +1,27 @@
+#!/bin/bash
+# Starts the Video Studio MCP server on stdio. It runs here, or on the machine that holds the projects and media:
+# VIDEO_STUDIO_HOST, else "host" in ~/.video-studio/config.json (an ssh name; "local" or empty runs here).
+# The remote copy lives at "remote_dir" in the same file (default: this folder's path). stdout carries MCP only.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONF="$HOME/.video-studio/config.json"
+conf() { [ -f "$CONF" ] && /usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$CONF" "$1" || true; }
+HOST="${VIDEO_STUDIO_HOST:-$(conf host)}"
+if [ -n "$HOST" ] && [ "$HOST" != "local" ]; then
+  DIR="$(conf remote_dir)"; DIR="${DIR:-$ROOT}"
+  PORT="${STUDIO_WEB_PORT:-3171}"
+  # The browser editor listens on the remote 127.0.0.1:$PORT; forward it here. A port already forwarded by another
+  # session is fine: both reach the same studio.
+  exec ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=no -L "$PORT:127.0.0.1:$PORT" "$HOST" \
+    "VIDEO_STUDIO_HOST=local STUDIO_WEB_PORT=$PORT exec '$DIR/bin/video-studio-mcp'"
+fi
+# uv runs the server with its own Python and packages; ffmpeg and the models arrive on first run (server/kit.py).
+export PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
+if ! command -v uv >/dev/null 2>&1; then
+  echo "Video Studio needs uv to start (https://docs.astral.sh/uv/getting-started/installation/). Install it, then restart this app." >&2
+  exit 1
+fi
+# uv's environment lives outside the release folder, so a release stays the bytes that were shipped: Snappy refuses a
+# plugin over 64 MiB, and the environment alone is about 380 MB. One environment per release folder.
+export UV_PROJECT_ENVIRONMENT="${VIDEO_STUDIO_VENV:-$HOME/.video-studio/venv/$(basename "$ROOT")}"
+exec uv run --quiet --project "$ROOT/server" python "$ROOT/server/studio_mcp.py"

@@ -1,0 +1,18 @@
+# Effects and text
+
+Four ops stay on the video for a range of time: a zoom, a text, a blur and a highlight. Each add tool takes `start_ms`, `end_ms` and `timeline`, as `cut` does. Each one is 0.2 s long or more. None removes a thing, and each one shows in the next export.
+
+- Look first. `get_frame` at the moment gives the picture. Read each place from it as parts of the picture, from 0 to 1, with 0, 0 at the top left corner. Do not guess a place.
+- A zoom: `add_zoom`. It is a punch-in on the speaker at a strong sentence. Find the sentence with `get_transcript` and use its times. Find the face on the picture of `get_frame`, and give its place as `x` and `y`: the point that the zoom goes to. `scale` is from 1.05 to 3.5, and 1.5 is a clear punch-in. `ease` `smooth` goes in and out in 0.4 s, and `cut` jumps. Two zooms cannot be on one moment: the refusal names the zoom that is in the way.
+- A zoom is for emphasis. Use it on a few strong moments of a video, and not on each sentence. When the person asks for "some zooms", propose the moments and their sentences first.
+- A text on the picture: `add_text`. `list_text_presets` gives the 6 looks (`title`, `lower-third`, `label`, `quote`, `big-number`, `note`). Say the names to the person, then give `preset`. An argument that you give replaces one value of the look. `x` and `y` are the centre of the text on the frame. `size` is from 24 to 300. `box` is a colour or `none`. A text has 1 to 3 lines. A zoom does not magnify a text.
+- A blur over a thing that must not be read (a phone number, a screen, a badge): `add_blur`. `x` and `y` are the top left corner of the box, and `w` and `h` its size. Give the box some room around the thing. `strength` 0.6 or more hides a text. When the thing moves, use one blur for each place, each on its own range.
+- A highlight to point at a thing: `add_highlight` with the same box. The picture outside the box goes darker by `dim`, and the box stays bright.
+- A box of a blur or of a highlight is on the picture, so it moves with a zoom on the same moment.
+- Move, resize or change one: `update_op` with the op's id and only the fields that change (`start_ms`, `end_ms`, and the fields of its kind). The op keeps its id. `list_ops` with `kind` (`zoom`, `text`, `blur`, `highlight`) gives the ids and the values.
+- Take one away: `remove_op`.
+- A part that is too slow or too fast: `add_speed` with the range and `rate` (2 is twice as fast, 0.5 is half as fast). Use it where nothing is said, for example while a page loads. Over 4 times as fast, the sound of that part is silent. The subtitles and the caption file follow the new times.
+- A picture on the video (a logo in a corner, a photo, a screenshot): `add_image` with the file and the range. It must be a PNG, a JPEG or a WebP. `x` and `y` are its top left corner on the frame, and `w` its width.
+- A shape that points at a thing or frames it: `add_shape` with `kind` (`rect`, `ellipse`, `arrow` or `line`) and its box from `get_frame`. An arrow ends at the bottom right corner of its box, so put that corner on the thing. `flip` turns it.
+- Check the result before an export: `get_frame` again shows the zoom, the blur and the highlight of that moment. It also shows each text and the subtitles, drawn as the export burns them, and its text says what is drawn ("subtitles: on, text: 1"). Look at each title in this way: is it inside the frame, and is it on a face? Move it with `update_op` and look again. `get_filmstrip` shows a range in the same way. `overlays: false` gives the picture with no text on it.
+- `start_render` burns each text, and its `checks.text` is the count of texts. An export encodes again only the moments that an effect or a text touches.

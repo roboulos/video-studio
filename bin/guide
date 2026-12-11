@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Makes the guide of the Snappy type from the one source.
+
+The source is skills/video-studio/:
+  SKILL.md         the tool guide: what an agent does with the tools, in each host
+  snappy-host.md   the part for the Snappy page: the front matter of the type, the store, the editor link
+  reference/*.md   the references, for both hosts
+
+It writes release/files/SKILL.md (the front matter of the type, the host part, then the tool guide) and
+release/files/reference/*.md (each reference, as it is). Run it after each change of the source, then seal the release.
+
+Snappy refuses a guide of more than 16,384 bytes. So each section of the tool guide in MOVED goes to a reference
+file of its own, and the guide keeps its heading with one line: when to read the file, and the tools that it teaches.
+The source keeps those sections in SKILL.md: a host that reads the source has the whole guide in one file.
+
+Usage: bin/guide          write the files
+       bin/guide --check  write nothing, and exit 1 when a file differs from what the source makes
+"""
+import os
+import sys
+
+SOURCE = os.path.join("skills", "video-studio")
+OUT = os.path.join("release", "files")
+MADE = "<!-- Made by bin/guide from skills/video-studio/. Do not edit. -->"
+LIMIT = 16384  # bytes of release/files/SKILL.md that the plugin studio's check allows (guide_size)
+
+# A section of the tool guide that the Snappy guide keeps as a reference: its heading, its file, and the line that
+# stays under the heading. The line says when to read the file and names the tools of the section.
+MOVED = (
+    ("## Comments are asks", "comment-asks.md",
+     "Read `reference/comment-asks.md` at the start of each turn when the project has open comments. "
+     "It teaches `list_comments`, `reply_comment` and `resolve_comment`."),
+    ("## Cameras", "camera-edits.md",
+     "Read `reference/camera-edits.md` before you change who is on the picture, and when a render names a camera. "
+     "It teaches `set_camera`, `apply_camera_plan`, `fetch_cameras` and `set_camera_media`."),
+    ("## What the person points at", "view.md",
+     "Read `reference/view.md` when the person says \"this\", \"here\" or \"that part\". "
+     "It teaches `get_view`. The page reports the view with its own tool, set_view. Do not call that tool: you read the view with `get_view`."),
+    ("## Subtitles", "subtitles.md",
+     "Read `reference/subtitles.md` before you turn subtitles on, change their look, or export with subtitles. "
+     "It teaches `set_subtitles`, `list_subtitle_presets`, `get_captions_file`, and the check of the words before an export: "
+     "`list_doubtful_words`, `check_words` and `merge_words`."),
+    ("## Effects and text", "effects.md",
+     "Read `reference/effects.md` before you add a zoom, a text, a blur or a highlight. "
+     "It teaches `add_zoom`, `add_text`, `add_blur`, `add_highlight` and `update_op`."),
+    ("## Clips from a long video", "clips.md",
+     "Read `reference/clips.md` before you make clips from a long video. "
+     "It teaches `create_clip`, `list_clips` and `export_clips`."),
+    ("## Mistakes: retakes, false starts, repeats", "mistakes.md",
+     "Read `reference/mistakes.md` when the person asks you to find mistakes. "
+     "Read it also before you propose a cut that the person did not ask for. "
+     "It teaches `propose_cuts`, `accept_ops` and `decline_ops`."),
+)
+
+
+def _parts(text, path):
+    """The front matter and the body of a markdown file that starts with a front matter."""
+    if not text.startswith("---\n") or "\n---\n" not in text[4:]:
+        raise SystemExit(f"{path} must start with a front matter between two lines of ---")
+    front, body = text[4:].split("\n---\n", 1)
+    return front, body.lstrip("\n")
+
+
+def _read(root, *path):
+    with open(os.path.join(root, *path), encoding="utf-8") as f:
+        return f.read()
+
+
+def build(root):
+    """The files of the Snappy guide as {path under release/files: text}. It writes nothing."""
+    host_front, host_body = _parts(_read(root, SOURCE, "snappy-host.md"), "snappy-host.md")
+    _, guide_body = _parts(_read(root, SOURCE, "SKILL.md"), "SKILL.md")
+    title, rest = guide_body.split("\n", 1)
+    if not title.startswith("# "):
+        raise SystemExit("skills/video-studio/SKILL.md must start its body with one title line")
+    # One title for the whole guide: the host part has it. The tool guide becomes a section.
+    session = "## The session\n" + rest
+    made = {}
+    for heading, name, line in MOVED:
+        session, section = _take(session, heading)
+        made["reference/" + name] = "# " + heading[3:] + "\n\n" + section.strip("\n") + "\n"
+        session = session.replace(heading + "\n", heading + "\n\n" + line + "\n\n", 1)
+    made["SKILL.md"] = f"---\n{host_front}\n---\n\n{MADE}\n\n{host_body.rstrip()}\n\n{session.rstrip()}\n"
+    if len(made["SKILL.md"].encode("utf-8")) > LIMIT:
+        raise SystemExit(f"the Snappy guide has {len(made['SKILL.md'].encode('utf-8'))} bytes, over {LIMIT}: add a section to MOVED")
+    folder = os.path.join(root, SOURCE, "reference")
+    for name in sorted(os.listdir(folder)):
+        if name.endswith(".md"):
+            if "reference/" + name in made:
+                raise SystemExit(f"skills/video-studio/reference/{name} has the name of a moved section: give it another name")
+            made["reference/" + name] = _read(folder, name)
+    return made
+
+
+def _take(text, heading):
+    """The text with the body of one section removed (its heading stays), and that body."""
+    start = text.find("\n" + heading + "\n")
+    if start < 0:
+        raise SystemExit(f"skills/video-studio/SKILL.md has no section {heading!r}: correct MOVED in bin/guide")
+    body_at = start + len("\n" + heading + "\n")
+    end = text.find("\n## ", body_at)
+    if end < 0:
+        end = len(text)  # the last section of the guide
+    return text[:body_at] + text[end + 1:], text[body_at:end]
+
+
+def _on_disk(root):
+    """Each .md file under release/files, by its path from there."""
+    base = os.path.join(root, OUT)
+    found = {}
+    for folder, _, names in os.walk(base):
+        for name in names:
+            if name.endswith(".md"):
+                path = os.path.join(folder, name)
+                found[os.path.relpath(path, base)] = _read(path)
+    return found
+
+
+def main():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    made, have = build(root), _on_disk(root)
+    changed = sorted(p for p in made if p not in have or have[p] != made[p])
+    stale = sorted(p for p in have if p not in made)
+    if "--check" in sys.argv[1:]:
+        for p in changed:
+            print(f"release/files/{p} differs from the source: run bin/guide")
+        for p in stale:
+            print(f"release/files/{p} has no source: run bin/guide")
+        return 1 if changed or stale else 0
+    for p in changed:
+        path = os.path.join(root, OUT, p)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(made[p])
+        print(f"wrote release/files/{p}")
+    for p in stale:
+        os.remove(os.path.join(root, OUT, p))
+        print(f"removed release/files/{p}: it has no source")
+    if not changed and not stale:
+        print("release/files holds the guide of the source already")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

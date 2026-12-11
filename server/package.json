@@ -1,0 +1,8 @@
+{
+ "name": "video-studio-server-scripts",
+ "private": true,
+ "type": "module",
+ "dependencies": {
+  "@deepgram/sdk": "^5.22.0"
+ }
+}

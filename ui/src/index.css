@@ -1,0 +1,202 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: var(--sn-font);
+    --font-mono: var(--sn-font-mono);
+    --ease-out: var(--sn-ease-out);
+    --ease-snap: var(--sn-ease-snap);
+    --ease-overshoot: var(--sn-ease-overshoot);
+    --shadow-sm: var(--sn-shadow-sm);
+    --shadow-md: var(--sn-shadow-md);
+    --shadow-popover: var(--sn-shadow-popover);
+    --color-claude: var(--sn-claude);
+    --color-claude-pending: var(--sn-claude-pending);
+    --color-comment: var(--sn-comment);
+    --color-success: var(--sn-success);
+    --color-warning: var(--sn-warning);
+    --color-info: var(--sn-info);
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar: var(--sidebar);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* Snappy's palette, light and dark. Video Studio also runs outside Snappy (Claude Desktop, a browser tab), where
+   live/live.css is not loaded, so the values live here too. */
+:root {
+  color-scheme: light dark;
+  /* Surfaces (Palette.page, card, composer, hover, selected, step) */
+  --sn-bg-page: #FAF9F5;
+  --sn-bg-surface: #FFFFFF;
+  --sn-bg-raised: #FFFFFF;
+  --sn-bg-sunken: #F3F3F0;
+  --sn-bg-hover: #E7E6E1;
+  --sn-bg-selected: #E1E0D9;
+  /* Ink (Palette.primary, ink, muted, tertiary) */
+  --sn-text-primary: #141413;
+  --sn-text-body: #3D3D3A;
+  --sn-text-secondary: #73726C;
+  --sn-text-tertiary: #898781;
+  /* Lines (Palette.border, composerLineStrong) */
+  --sn-border: #D2D1C7;
+  --sn-border-strong: #898781;
+  /* Roles (Palette.accent, success, waiting, danger, unread, merged) */
+  --sn-accent: #C6613F;
+  --sn-accent-fill: #C6613F;
+  --sn-on-accent: #FFFFFF;
+  --sn-accent-soft: color-mix(in oklab, var(--sn-accent) 14%, transparent);
+  --sn-success: #2E7D3A;
+  --sn-warning: #A66F00;
+  --sn-danger: #B53333;
+  --sn-danger-soft: color-mix(in oklab, var(--sn-danger) 12%, transparent);
+  --sn-info: #1B67B2;
+  /* Primary action (Palette.primaryButtonFill, primaryButtonInk) */
+  --sn-button-fill: #141413;
+  --sn-button-ink: #FAF9F5;
+  /* The agent and other people on the page */
+  --sn-claude: var(--sn-accent);
+  --sn-claude-pending: color-mix(in oklab, var(--sn-claude) 10%, transparent);
+  --sn-claude-line: color-mix(in oklab, var(--sn-claude) 55%, transparent);
+  --sn-collab-1: #1B67B2;
+  --sn-collab-2: #8250DF;
+  --sn-collab-3: #1F7A5C;
+  --sn-collab-4: #A66F00;
+  --sn-collab-5: #2C7A94;
+  --sn-collab-6: #B53333;
+  --sn-comment: #E9B928;
+  --sn-comment-soft: color-mix(in oklab, var(--sn-comment) 22%, transparent);
+  --sn-comment-active: #A66F00;
+  /* Type: one scale variable times a semantic step */
+  --sn-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  --sn-font-mono: "SF Mono", ui-monospace, Menlo, monospace;
+  --sn-scale: 1;
+  --sn-text-caption: calc(0.75rem * var(--sn-scale));
+  --sn-text-footnote: calc(0.8125rem * var(--sn-scale));
+  --sn-text-body-size: calc(0.875rem * var(--sn-scale));
+  --sn-text-heading: calc(0.9375rem * var(--sn-scale));
+  --sn-text-prose: calc(1rem * var(--sn-scale));
+  --sn-text-title: calc(1.375rem * var(--sn-scale));
+  /* Space (Metrics) and radii (Radii) */
+  --sn-space-1: 2px; --sn-space-2: 6px; --sn-space-3: 12px; --sn-space-4: 16px; --sn-space-5: 28px;
+  --sn-radius-row: 6px; --sn-radius-control: 8px; --sn-radius-card: 10px; --sn-radius-lip: 12px;
+  --sn-radius-bubble: 16px; --sn-radius-pill: 999px;
+  /* Elevation and stack */
+  --sn-shadow-sm: 0 1px 2px rgb(0 0 0 / 0.08);
+  --sn-shadow-md: 0 4px 14px rgb(0 0 0 / 0.12);
+  --sn-shadow-popover: 0 8px 28px rgb(0 0 0 / 0.18), 0 0 0 1px var(--sn-border);
+  --sn-z-cursor: 30; --sn-z-pin: 32; --sn-z-coachmark: 35; --sn-z-modal: 40; --sn-z-popover: 50; --sn-z-toast: 60;
+  /* Motion (Motion.easeOutStrong: 0.23 1 0.32 1, 180 ms panel, 120 ms hover) */
+  --sn-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --sn-ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
+  --sn-ease-overshoot: cubic-bezier(0.34, 1.3, 0.64, 1);
+  --sn-dur-hover: 120ms; --sn-dur-panel: 180ms; --sn-dur-move: 420ms; --sn-dur-shimmer: 1600ms;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --sn-bg-page: #191919; --sn-bg-surface: #171717; --sn-bg-raised: #232427; --sn-bg-sunken: #0E0E10;
+    --sn-bg-hover: #262626; --sn-bg-selected: #2A2B2E;
+    --sn-text-primary: #F0EFEC; --sn-text-body: #C3C2B7; --sn-text-secondary: #A1A1A1; --sn-text-tertiary: #7B7974;
+    --sn-border: #333332; --sn-border-strong: #3A3C40;
+    --sn-accent: #D97757; --sn-accent-fill: #D97757; --sn-on-accent: #141413;
+    --sn-success: #2EC18C; --sn-warning: #E9B928; --sn-danger: #FF6568; --sn-info: #73AADB;
+    --sn-button-fill: #E5E5E5; --sn-button-ink: #171717;
+    --sn-collab-1: #73AADB; --sn-collab-2: #B796FF; --sn-collab-3: #2EC18C; --sn-collab-4: #E9B928;
+    --sn-collab-5: #6FC3DC; --sn-collab-6: #FF6568;
+    --sn-comment: #E9B928; --sn-comment-active: #F5D25E;
+    --sn-shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+    --sn-shadow-md: 0 4px 14px rgb(0 0 0 / 0.45);
+    --sn-shadow-popover: 0 10px 30px rgb(0 0 0 / 0.55), 0 0 0 1px var(--sn-border);
+  }
+}
+
+/* Snappy's palette on the kit's roles. */
+:root {
+    --background: var(--sn-bg-page);
+    --foreground: var(--sn-text-primary);
+    --card: var(--sn-bg-surface);
+    --card-foreground: var(--sn-text-body);
+    --popover: var(--sn-bg-raised);
+    --popover-foreground: var(--sn-text-primary);
+    --primary: var(--sn-button-fill);
+    --primary-foreground: var(--sn-button-ink);
+    --secondary: var(--sn-bg-sunken);
+    --secondary-foreground: var(--sn-text-primary);
+    --muted: var(--sn-bg-sunken);
+    --muted-foreground: var(--sn-text-secondary);
+    --accent: var(--sn-bg-hover);
+    --accent-foreground: var(--sn-text-primary);
+    --destructive: var(--sn-danger);
+    --border: var(--sn-border);
+    --input: var(--sn-border);
+    --ring: var(--sn-info);
+    --chart-1: var(--sn-collab-1);
+    --chart-2: var(--sn-collab-2);
+    --chart-3: var(--sn-collab-3);
+    --chart-4: var(--sn-collab-4);
+    --chart-5: var(--sn-collab-5);
+    --radius: 10px;
+    --sidebar: var(--sn-bg-surface);
+    --sidebar-foreground: var(--sn-text-primary);
+    --sidebar-primary: var(--sn-button-fill);
+    --sidebar-primary-foreground: var(--sn-button-ink);
+    --sidebar-accent: var(--sn-bg-hover);
+    --sidebar-accent-foreground: var(--sn-text-primary);
+    --sidebar-border: var(--sn-border);
+    --sidebar-ring: var(--sn-info);
+}
+
+/* Motion follows the person's setting everywhere. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  body {
+    @apply bg-background text-foreground;
+    }
+  html {
+    @apply font-sans;
+    }
+}

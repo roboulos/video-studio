@@ -1,0 +1,7 @@
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+# Audit screenshots show client footage. They stay on this Mac.
+proof/audit/*/

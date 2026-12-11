@@ -1,0 +1,88 @@
+{
+ "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+ "name": "video-studio",
+ "version": "0.16.0",
+ "description": "Edit talk videos from a script and notes: cut words, pick the camera per moment, preview at once, export a checked 9:16 video and an MP3.",
+ "author": {
+  "name": "Robert Boulos (Snappy)"
+ },
+ "license": "UNLICENSED",
+ "extensions": {
+  "ai.snappy": {
+   "schema": 1,
+   "kind": "artifact-type",
+   "enabled_by_default": true,
+   "permissions": [
+    "frame:db",
+    "frame:downloads",
+    "frame:room",
+    "frame:sample",
+    "mcp:video-studio",
+    "tool:snappy-mcp/Artifact",
+    "tool:snappy-mcp/ArtifactData"
+   ],
+   "artifact": {
+    "type": "video-studio",
+    "release": "1796972023-ea56",
+    "bundle": "release",
+    "contract": "0.2.99",
+    "noun": "edit",
+    "data": {
+     "collection": "video-studio",
+     "doc_id": "main"
+    }
+   },
+   "agent": {
+    "mcp_servers": [
+     "snappy-mcp",
+     "video-studio"
+    ]
+   },
+   "ui": {
+    "tile": {
+     "title": "Video Studio",
+     "subtitle": "Edit a recorded talk from its words",
+     "color": "#7161E0",
+     "icon": {
+      "sf": "film"
+     },
+     "group": 0,
+     "order": 85,
+     "visible": true
+    },
+    "make": {
+     "action": "create-artifact",
+     "creating_label": "Opening Video Studio…",
+     "layout": {
+      "chat": "beside",
+      "frame": "split"
+     },
+     "empty_state": {
+      "title": "Which video?",
+      "composer_placeholder": "Name a video, or paste your notes",
+      "cards": [
+       {
+        "title": "Add a video",
+        "subtitle": "Upload it, drop it, or paste a link",
+        "press": "prompt",
+        "prompt": "Add a video: I want to upload one, drop one, or paste a link."
+       },
+       {
+        "title": "Open my last video",
+        "subtitle": "The newest one, in the editor",
+        "press": "prompt",
+        "prompt": "Open my newest video in the editor."
+       },
+       {
+        "title": "Paste notes for a video",
+        "subtitle": "Each note becomes an edit that you can undo",
+        "press": "prompt",
+        "prompt": "Here are my notes for my newest video. Make each note an edit, and tell me what each one became:\n"
+       }
+      ]
+     }
+    }
+   }
+  }
+ }
+}
