@@ -3562,6 +3562,63 @@ def import_video(source: str, name: Optional[str] = None, session: Optional[str]
     return job
 
 
+@tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True),
+      structured_output=True)
+def import_cameras(sources: List[str], people: List[str], name: Optional[str] = None, session: Optional[str] = None) -> JobState:
+    """Make one project from one talk filmed on 2 to 4 cameras (a podcast with a phone on each person). sources: each
+    camera's file, in the forms import_video takes; camera A is the first. people[i] is the person on camera i.
+    Returns a job at once; the pipeline shows each step: receive, sync (each camera to camera A by the sound, with
+    its clock drift), mix (one cleaned sound from the mics), master (the picture on whoever talks, each camera
+    framed by its face), preview, transcribe (the speakers carry the people's names), look. A camera whose sound does
+    not match camera A stops the import with that sentence. The same sources a second time give the first project."""
+    import importer
+    if not 2 <= len(sources) <= 4:
+        raise StudioError(f"import_cameras takes 2 to 4 camera files, and {len(sources)} came: for one video call import_video")
+    if len(people) != len(sources) or not all(p.strip() for p in people):
+        raise StudioError(f"give one name for each camera: {len(sources)} cameras and {len(people)} names came")
+    if os.path.isdir(PROJECTS):
+        for d in sorted(os.listdir(PROJECTS)):
+            pj = os.path.join(PROJECTS, d, "project.json")
+            if os.path.exists(pj) and json.load(open(pj)).get("import_sources") == list(sources):
+                # One import of these sources exists: its project, and its last import job.
+                jobs = sorted(os.listdir(_path(d, "jobs"))) if os.path.isdir(_path(d, "jobs")) else []
+                if jobs:
+                    job = get_job(d, jobs[-1].removesuffix(".json"))
+                    job.result = {**(job.result or {}), "project_id": d}
+                    return job
+    title = name or " and ".join(p.strip() for p in people)
+    pid = importer.new_id(title)
+    os.makedirs(_path(pid, "renders"), exist_ok=True)
+    _create({"id": pid, "name": title, "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "master": _path(pid, "master.mp4"),
+             "transcript": None, "cameras": [{"id": importer.CAM_IDS[i], "person": people[i].strip(), "media": src, "offset_sec": 0.0, "vf": None}
+                                             for i, src in enumerate(sources)],
+             "audio_media": None, "master_edl": None, "split_media": None, "ops": [], "renders": [],
+             "pipeline": importer.pipeline_fresh(importer.CAMERA_STEPS), "import_sources": list(sources), "origin_session": session})
+
+    def speakers_of(p, words):
+        return {str(k): v for k, v in _speaker_names(p, words).items()}
+
+    def work(job_id, progress):
+        try:
+            result = importer.run_cameras(pid, list(sources), path_of=lambda p, *rest: _path(p, *rest), load=load, update=update,
+                                          progress=progress, speakers_of=speakers_of)
+        except Exception as exc:
+            def failed(p):
+                for s in p["pipeline"]:
+                    if s["status"] in ("working", "pending"):
+                        s.update(status="failed", detail=se.redact(str(exc))[:300])
+                        break
+            update(pid, failed)
+            raise
+        m = se.probe(load(pid)["master"])
+        update(pid, lambda p: p.__setitem__("shape", {"w": m["w"], "h": m["h"], "duration": round(m["duration"], 3)}))
+        return result
+
+    job = _start_job(pid, "import", work)
+    job.result = {"project_id": pid}
+    return job
+
+
 def _words_from_person(proj) -> bool:
     """True when the words of a project came from the person and not from this server's transcriber: the project has
     a transcript and names no maker of it (create_project with a transcript file), or it names another maker. The
@@ -4987,7 +5044,7 @@ def build_server() -> MCPServer:
     apps.add_html_resource(EDITOR_URI, open(EDITOR_HTML, encoding="utf-8").read(), name="Video Studio",
                            csp=ResourceCsp(connect_domains=[f"http://127.0.0.1:{port}"], resource_domains=[f"http://127.0.0.1:{port}"]),
                            prefers_border=False)
-    server = MCPServer("video-studio", instructions=__doc__, version="0.16.0",
+    server = MCPServer("video-studio", instructions=__doc__, version="0.17.0",
                        cache_hints={"tools/list": CacheHint(ttl_ms=3_600_000, scope="public")},
                        extensions=[apps, Skills(SKILLS_ROOT)])
     for kind, fn, kw in _DEFERRED:

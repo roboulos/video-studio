@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { Host } from "../host"
 import { clock } from "../model"
+import { ImportCamerasDialog, isCameraCount } from "./ImportCameras"
 import { TitleBar } from "./TitleBar"
 
 /** One project of list_projects. clip_of is the id of the video that a clip is a part of. A whole video has null,
@@ -45,30 +46,66 @@ function AddPanel({ host, web, session, onStarted, big }: { host: Host; web: Web
       onStarted(job.result.project_id, name ?? source)
     } catch (e: unknown) { setUp({ status: "failed", reason: e instanceof Error ? e.message : String(e) }) }
   }, [host, session, onStarted])
-  const upload = useCallback((f: File) => {
-    if (web === "loading" || web === null) { setUp({ status: "failed", reason: "Uploading needs the studio's local link, which is not running here. Paste a link or a path instead." }); return }
+  /** Send one file to the studio. It gives the source for an import ("upload:<id>"), or null when it failed (the
+   *  panel then shows the reason). */
+  const send = useCallback((f: File): Promise<string | null> => new Promise((done) => {
+    if (web === "loading" || web === null) { setUp({ status: "failed", reason: "Uploading needs the studio's local link, which is not running here. Paste a link or a path instead." }); done(null); return }
     const xhr = new XMLHttpRequest()
     xhr.open("POST", web.origin + "/upload?name=" + encodeURIComponent(f.name))
     xhr.setRequestHeader("Authorization", "Bearer " + web.token)
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) setUp({ status: "sending", name: f.name, sent: e.loaded, total: e.total }) }
-    xhr.onerror = () => setUp({ status: "failed", reason: "The upload stopped. Check that the studio is running, then try again." })
+    xhr.onerror = () => { setUp({ status: "failed", reason: "The upload stopped. Check that the studio is running, then try again." }); done(null) }
     xhr.onload = () => {
-      if (xhr.status !== 200) { setUp({ status: "failed", reason: "The studio refused the upload (" + xhr.status + ")." }); return }
-      start("upload:" + JSON.parse(xhr.responseText).upload_id, f.name.replace(/\.[^.]+$/, ""))
+      if (xhr.status !== 200) { setUp({ status: "failed", reason: "The studio refused the upload (" + xhr.status + ")." }); done(null); return }
+      done("upload:" + JSON.parse(xhr.responseText).upload_id)
     }
     setUp({ status: "sending", name: f.name, sent: 0, total: f.size })
     xhr.send(f)
-  }, [web, start])
+  }), [web])
+  const bare = (f: File) => f.name.replace(/\.[^.]+$/, "")
+  const upload = useCallback(async (f: File) => {
+    const source = await send(f)
+    if (source !== null) await start(source, bare(f))
+  }, [send, start])
+  /** Files that came together: 2 to 4 ask one talk or N videos; one file, or more than 4, is one video each. */
+  const [asking, setAsking] = useState<File[] | null>(null)
+  const came = useCallback((list: FileList | null | undefined) => {
+    const files = Array.from(list ?? []).filter((f) => f.type.startsWith("video/") || /\.(mov|mp4|m4v|webm)$/i.test(f.name))
+    if (isCameraCount(files.length)) setAsking(files)
+    else for (const f of files) void upload(f)
+  }, [upload])
+  const talk = useCallback(async (files: File[], people: string[]) => {
+    setAsking(null)
+    const sources: string[] = []
+    for (const f of files) {
+      const source = await send(f)
+      if (source === null) return
+      sources.push(source)
+    }
+    const name = people.join(" and ")
+    setUp({ status: "starting", name })
+    try {
+      const args: Record<string, unknown> = { sources, people }
+      if (session) args.session = session
+      const job: any = await host.call("import_cameras", args)
+      onStarted(job.result.project_id, name)
+    } catch (e: unknown) { setUp({ status: "failed", reason: e instanceof Error ? e.message : String(e) }) }
+  }, [send, host, session, onStarted])
+  const videos = useCallback(async (files: File[]) => {
+    setAsking(null)
+    for (const f of files) await upload(f)
+  }, [upload])
   return (
     <div className="flex w-full flex-col gap-3" onDragOver={(e) => { e.preventDefault(); setOver(true) }} onDragLeave={() => setOver(false)}
-      onDrop={(e) => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files[0]; if (f) upload(f) }}>
+      onDrop={(e) => { e.preventDefault(); setOver(false); came(e.dataTransfer.files) }}>
+      {asking !== null ? <ImportCamerasDialog files={asking} onTalk={(people) => void talk(asking, people)} onVideos={() => void videos(asking)} onCancel={() => setAsking(null)} /> : null}
       <button type="button" onClick={() => pick.current?.click()} data-over={over}
         className={"group flex flex-col items-center justify-center gap-2 rounded-2xl border-[1.5px] border-dashed border-border bg-card transition-colors duration-150 ease-out hover:border-foreground/30 data-[over=true]:border-ring data-[over=true]:bg-accent " + (big ? "h-64" : "h-40")}>
         <UploadIcon className="size-7 text-muted-foreground transition-transform duration-200 ease-out group-hover:-translate-y-0.5" aria-hidden="true" />
         <strong className="text-[15px] font-semibold">Drop a video here</strong>
         <span className="text-[13px] text-muted-foreground">or choose a file · MP4, MOV, WebM</span>
       </button>
-      <input ref={pick} type="file" accept="video/*,.mov,.mp4,.m4v,.webm" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f) }} />
+      <input ref={pick} type="file" accept="video/*,.mov,.mp4,.m4v,.webm" multiple hidden onChange={(e) => { came(e.target.files); e.target.value = "" }} />
       <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (link.trim()) start(link.trim(), null) }}>
         <Input value={link} onChange={(e) => setLink(e.target.value)} placeholder="Or paste a link: YouTube, Google Drive, a file URL" aria-label="Video link" />
         <Button type="submit" disabled={!link.trim()}>Import</Button>
