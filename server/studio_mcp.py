@@ -5171,7 +5171,7 @@ def build_server() -> MCPServer:
     apps.add_html_resource(EDITOR_URI, open(EDITOR_HTML, encoding="utf-8").read(), name="Video Studio",
                            csp=ResourceCsp(connect_domains=[f"http://127.0.0.1:{port}"], resource_domains=[f"http://127.0.0.1:{port}"]),
                            prefers_border=False)
-    server = MCPServer("video-studio", instructions=__doc__, version="0.18.0",
+    server = MCPServer("video-studio", instructions=__doc__, version="0.19.0",
                        cache_hints={"tools/list": CacheHint(ttl_ms=3_600_000, scope="public")},
                        extensions=[apps, Skills(SKILLS_ROOT)])
     for kind, fn, kw in _DEFERRED:

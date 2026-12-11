@@ -23,5 +23,21 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 # uv's environment lives outside the release folder, so a release stays the bytes that were shipped: Snappy refuses a
 # plugin over 64 MiB, and the environment alone is about 380 MB. One environment per release folder.
-export UV_PROJECT_ENVIRONMENT="${VIDEO_STUDIO_VENV:-$HOME/.video-studio/venv/$(basename "$ROOT")}"
-exec uv run --quiet --project "$ROOT/server" python "$ROOT/server/studio_mcp.py"
+VENV="${VIDEO_STUDIO_VENV:-$HOME/.video-studio/venv/$(basename "$ROOT")}"
+# A host such as Claude Code stops waiting after 30 s, and on a new Mac the sync of that environment can take longer.
+# uv owns the answer to "is the environment ready" (about 0.1 s, and it changes nothing). The check must not wait:
+# --offline and --no-python-downloads keep it off the network, and UV_LOCK_TIMEOUT=0 stops it from waiting for the
+# lock of a sync that runs now (without it, a second start during the setup waited 22 s for that sync to end; with it,
+# uv reads the environment as it is, in about 0.1 s).
+# When the environment is not ready, the small server (server/setup: the mcp package only) answers the host at once
+# and runs the sync in the background. The next start after the sync is the full server.
+if UV_PROJECT_ENVIRONMENT="$VENV" UV_LOCK_TIMEOUT=0 uv sync --check --quiet --offline --no-python-downloads \
+    --project "$ROOT/server" >/dev/null 2>&1; then
+  export UV_PROJECT_ENVIRONMENT="$VENV"
+  exec uv run --no-sync --quiet --project "$ROOT/server" python "$ROOT/server/studio_mcp.py"
+fi
+# The small environment is one per Mac, beside the release environments, so the next release that needs a sync starts
+# it warm. --compile-bytecode: the first import of the mcp package compiles large modules, and uv compiles them on all
+# cores at once.
+export VIDEO_STUDIO_FULL_PROJECT="$ROOT/server" VIDEO_STUDIO_FULL_VENV="$VENV" UV_PROJECT_ENVIRONMENT="$(dirname "$VENV")/setup"
+exec uv run --quiet --compile-bytecode --project "$ROOT/server/setup" python "$ROOT/server/setup_status.py"

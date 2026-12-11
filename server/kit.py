@@ -16,6 +16,8 @@ from __future__ import annotations
 import fcntl
 import os
 import shutil
+import subprocess
+import sys
 import tarfile
 import threading
 import urllib.request
@@ -98,8 +100,12 @@ def _download(url: str, dest: str, on: Callable[[float], None]) -> None:
 
 def _install_part(pid: PartId, on: Callable[[float], None]) -> None:
     if pid == "ffmpeg":
-        from static_ffmpeg import run
-        run.get_or_fetch_platform_executables_else_raise()
+        # static_ffmpeg prints "Downloading ..." with print(), and the stdout of this process carries the MCP messages.
+        # A swap of sys.stdout is not a fix: it holds for the whole process, and a stdio transport that starts during
+        # the swap takes stderr as its wire (2026-12-11: the answer to initialize went to stderr, and the host timed
+        # out). So the fetch runs in a child process whose stdout is our stderr (fd 2).
+        subprocess.run([sys.executable, "-c", "from static_ffmpeg import run; run.get_or_fetch_platform_executables_else_raise()"],
+                       stdin=subprocess.DEVNULL, stdout=2, check=True)
     elif pid == "speakers":
         tar = os.path.join(MODELS, "segmentation.tar.bz2")
         _download(SEGMENTATION_URL, tar, on)

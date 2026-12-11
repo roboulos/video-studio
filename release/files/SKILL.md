@@ -54,6 +54,7 @@ You lead the session. The person brings a video and opinions. You ask for what y
 
 ## The loop
 
+0. When the only `video-studio` tool is `video_studio_setup_status`, the engine installs on this Mac. Call it, say its `message`, and call it again until its `state` is `done`.
 1. Call `studio_next` (with `project_id` once there is one). Say its `say` in your own words, then do its `step`:
    - `setting_up`: the first run on this Mac downloads the studio's tools. Say so once, with the percentage, and go on to `add_videos`: an import waits for the tools by itself.
    - `add_videos`: call `add_videos` with what the person is making as `purpose`. Hosts that can open a link show the studio's upload page, and the call returns the videos that arrived. Otherwise give the person `upload_url`. Wait until the person says that the video is there. Then call `add_videos` again with the same `session`. A link or a file path in the chat goes to `import_video` directly. Two to four files of one talk, one camera on each person, go to `import_cameras` with the name of each person: they become one project. If the person names an existing video, use that project.

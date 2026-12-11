@@ -1,7 +1,7 @@
 {
  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
  "name": "video-studio",
- "version": "0.18.0",
+ "version": "0.19.0",
  "description": "Edit talk videos from a script and notes: cut words, pick the camera per moment, preview at once, export a checked 9:16 video and an MP3.",
  "author": {
   "name": "Robert Boulos (Snappy)"
@@ -23,7 +23,7 @@
    ],
    "artifact": {
     "type": "video-studio",
-    "release": "1796978366-a3cf",
+    "release": "1796981437-30d5",
     "bundle": "release",
     "contract": "0.2.99",
     "noun": "edit",

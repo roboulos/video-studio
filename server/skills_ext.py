@@ -11,6 +11,7 @@ The SDK ships no Skills extension, so this is the one hand-written binding here;
 from __future__ import annotations
 
 import hashlib
+import sys
 import mimetypes
 import os
 from typing import Any, Dict, List
@@ -50,14 +51,23 @@ class Skills(Extension):
     def __init__(self, root: str) -> None:
         self._entries: List[Dict[str, Any]] = []
         self._files: List[tuple[str, str, bytes]] = []  # (uri, mime, bytes)
+        # A skill that cannot be read is skipped with its reason, and the other skills and the tools still start:
+        # one bad front matter once stopped the whole server. test_each_shipped_skill_loads keeps a bad one out of
+        # a release.
+        self.skipped: Dict[str, str] = {}
         for name in sorted(os.listdir(root)):
             folder = os.path.join(root, name)
             skill_md = os.path.join(folder, "SKILL.md")
             if not os.path.isfile(skill_md):
                 continue
-            front = _frontmatter(open(skill_md, encoding="utf-8").read())
-            if front["name"] != name:
-                raise ValueError(f"skill folder {name!r} must equal its frontmatter name {front['name']!r}")
+            try:
+                front = _frontmatter(open(skill_md, encoding="utf-8").read())
+                if front["name"] != name:
+                    raise ValueError(f"skill folder {name!r} must equal its frontmatter name {front['name']!r}")
+            except Exception as exc:  # a YAML error or a ValueError above
+                self.skipped[name] = str(exc)[:300]
+                print(f"video-studio: skill {name!r} skipped: {self.skipped[name]}", file=sys.stderr)
+                continue
             resources = []
             for dirpath, _dirs, files in os.walk(folder):
                 for f in sorted(files):
