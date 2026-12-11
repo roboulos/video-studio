@@ -9,6 +9,8 @@
 .vs-w { border-radius: 3px; transition: background-color 120ms var(--sn-ease-out), color 120ms var(--sn-ease-out); cursor: text; }
 .vs-w:hover { background: color-mix(in oklab, var(--sn-text-primary) 6%, transparent); }
 .vs-w[data-filler="true"] { color: var(--sn-warning); text-decoration: underline dotted; text-underline-offset: 3px; }
+/* A doubtful word (editor_state.doubtful): a dotted line in the warning colour, the text keeps its own colour. */
+.vs-w[data-doubt="true"] { text-decoration: underline dotted 2px; text-decoration-color: var(--sn-warning); text-underline-offset: 4px; }
 .vs-w[data-cut="true"] { color: var(--sn-text-tertiary); text-decoration: line-through; text-decoration-color: var(--sn-danger); background: color-mix(in oklab, var(--sn-danger) 6%, transparent); }
 .vs-w[data-sel="true"] { background: color-mix(in oklab, var(--sn-info) 20%, transparent); border-radius: 0; }
 .vs-w[data-now="true"] { background: color-mix(in oklab, var(--sn-text-primary) 10%, transparent); }

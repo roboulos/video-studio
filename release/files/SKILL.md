@@ -122,7 +122,7 @@ Read `reference/view.md` when the person says "this", "here" or "that part". It 
 
 ## Subtitles
 
-Read `reference/subtitles.md` before you turn subtitles on, change their look, or export with subtitles. It teaches `set_subtitles`, `list_subtitle_presets`, `get_captions_file`, and the check of the words before an export: `list_doubtful_words`, `check_words` and `merge_words`.
+Read `reference/subtitles.md` before you turn subtitles on, change their look, or export with subtitles. It teaches `set_subtitles`, `list_subtitle_presets`, `get_captions_file`, and the check of the words before an export: `list_doubtful_words`, `check_words`, `merge_words` and `mark_words_read`.
 
 ## Effects and text
 

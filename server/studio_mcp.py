@@ -1079,9 +1079,11 @@ DOUBT_BELOW = 0.6   # a spoken word with a confidence under this is doubtful (ro
 class DoubtfulWord(TypedDict):
     index: int
     text: str
-    confidence: float
+    confidence: Optional[float]
     start_ms: int
     sentence: str
+    second: Optional[str]                  # what the second transcriber heard there, null before a check
+    proposal: Optional[Dict[str, Any]]     # {"first", "last", "text"} of that check, or null
 
 
 class DoubtfulWords(TypedDict):
@@ -1097,12 +1099,47 @@ def _read_by_person(proj) -> set:
     return read
 
 
+def _second_opinions(proj) -> Dict[int, Dict[str, Any]]:
+    """The stored result of the last check of each word (check_words, the import's step "check"), by word index:
+    {"index", "second", "second_confidence", "agree", "proposal"}. It has one home, the video: a clip reads the one of
+    its video, as it reads its words. A project that was never checked has none."""
+    clip = _clip_of(proj)
+    home = proj if clip is None else load(clip["of"])
+    rec = home.get("word_check")
+    if not isinstance(rec, dict):
+        return {}
+    return {int(r["index"]): r for r in rec.get("words", []) if isinstance(r, dict) and isinstance(r.get("index"), int)}
+
+
+def _low(w: Dict[str, Any]) -> bool:
+    return "confidence" in w and w["confidence"] is not None and float(w["confidence"]) < DOUBT_BELOW
+
+
 def _doubtful(proj, ws: List[Dict[str, Any]]) -> List[int]:
-    """The one owner of the doubtful words of a project (of a clip: its part only), in order: each spoken word whose
-    confidence is under DOUBT_BELOW, and that no word op covers. A word with no confidence is not doubtful."""
+    """The one owner of the doubtful words of a project (of a clip: its part only), in order: each spoken word that
+    no word op covers, and whose confidence is under DOUBT_BELOW or whose stored second opinion proposes other words
+    (round 10: 'king' and 'every suite' were wrong at a confidence of 0.6 or more). A word with no confidence and no
+    second opinion is not doubtful."""
     read = _read_by_person(proj)
-    return [i for i in _in_part(proj, ws) if i not in read and se.is_spoken(ws[i]) and "confidence" in ws[i]
-            and ws[i]["confidence"] is not None and float(ws[i]["confidence"]) < DOUBT_BELOW]
+    second = _second_opinions(proj)
+    return [i for i in _in_part(proj, ws) if i not in read and se.is_spoken(ws[i])
+            and (_low(ws[i]) or (i in second and second[i].get("proposal") is not None))]
+
+
+def _store_word_check(home_id: str, rows: List[Dict[str, Any]], asked: List[int], seconds: float) -> None:
+    """Keep the result of a check in the video: the rows of the words that it heard replace their older rows. Only a
+    row that a page or a tool needs is kept: a proposal, or a word under DOUBT_BELOW."""
+    keep_keys = ("index", "second", "second_confidence", "agree", "proposal")
+
+    def apply(p):
+        old = p.get("word_check") if isinstance(p.get("word_check"), dict) else {}
+        heard = set(asked)
+        kept = [r for r in old.get("words", []) if isinstance(r, dict) and r.get("index") not in heard]
+        new = [{k: r[k] for k in keep_keys} for r in rows if r["proposal"] is not None
+               or (r["confidence"] is not None and float(r["confidence"]) < DOUBT_BELOW)]
+        p["word_check"] = {"heard": len(heard), "seconds": round(seconds, 1), "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                           "words": sorted(kept + new, key=lambda r: r["index"])}
+    update(home_id, apply)
 
 
 def _sentence_of(ws: List[Dict[str, Any]], sentences: List[List[int]], i: int) -> str:
@@ -1112,20 +1149,45 @@ def _sentence_of(ws: List[Dict[str, Any]], sentences: List[List[int]], i: int) -
 
 @tool(annotations=READ, structured_output=True)
 def list_doubtful_words(project_id: str, limit: int = 100) -> DoubtfulWords:
-    """The words that the transcriber was not sure of: each spoken word with a confidence under 0.6 that no fix_words
-    (or merge_words) covers. A wrong word of the subtitles is nearly always one of these. Read them before an export
-    with subtitles: check_words gives a second opinion on each one, fix_words applies a correction, and a fix that
-    keeps the text also marks the word as read. Returns count (each doubtful word) and words, `limit` at most: for
-    each one its index, its text, its confidence, start_ms on the master and its sentence. A clip gives the words of
-    its part only. get_transcript marks the same words with a leading '!'."""
+    """The words that the transcriber was not sure of, that no fix_words (or merge_words) covers: each spoken word with
+    a confidence under 0.6, and each word where the stored second opinion (check_words, or the import's check) heard
+    other words. A wrong word of the subtitles is nearly always one of these. The person fixes them in the editor
+    (Check words), or the agent does: fix_words applies a correction, and mark_words_read keeps a word as written.
+    Returns count (each doubtful word) and words, `limit` at most: for each one its index, its text, its confidence,
+    start_ms on the master, its sentence, second (what the second transcriber heard, null before a check) and proposal.
+    A clip gives the words of its part only. get_transcript marks the same words with a leading '!'."""
     proj = load(project_id)
     ws = words_of(proj)
     found = _doubtful(proj, ws)
     sentences = _sentences(ws)
-    rows: List[DoubtfulWord] = [{"index": i, "text": _shown(ws[i]), "confidence": round(float(ws[i]["confidence"]), 3),
-                                 "start_ms": round(ws[i]["start"] * 1000), "sentence": _sentence_of(ws, sentences, i)}
+    second = _second_opinions(proj)
+    rows: List[DoubtfulWord] = [{"index": i, "text": _shown(ws[i]),
+                                 "confidence": round(float(ws[i]["confidence"]), 3) if ws[i].get("confidence") is not None else None,
+                                 "start_ms": round(ws[i]["start"] * 1000), "sentence": _sentence_of(ws, sentences, i),
+                                 "second": second[i]["second"] if i in second else None,
+                                 "proposal": second[i]["proposal"] if i in second else None}
                                 for i in found[:max(0, limit)]]
     return {"count": len(found), "words": rows}
+
+
+@tool(annotations=ADD, structured_output=True)
+def mark_words_read(project_id: str, indices: List[int]) -> OpsAdded:
+    """Keep the words of `indices` as they are written: a person read them and they are right. Each one is then not
+    doubtful (list_doubtful_words, the '!' of get_transcript, the editor's Check words). It is fix_words with each
+    word's own text, one word op for each word: remove_op takes it back. A word that a word op covers already is read,
+    and is left as it is."""
+    proj = load(project_id)
+    ws = words_of(proj)
+    if not ws:
+        raise StudioError("this video has no words; transcribe_again finds its words")
+    bad = [i for i in indices if isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < len(ws)]
+    if bad or not indices:
+        raise StudioError(f"indices must be word indices from 0 to {len(ws) - 1} (get_transcript shows them), got {bad[0] if bad else indices!r}")
+    read = _read_by_person(proj)
+    todo = [{"index": i, "text": _shown(ws[i])} for i in sorted(set(indices)) if i not in read]
+    if not todo:
+        return OpsAdded(op_ids=[], count=0, note="each of these words is read already")
+    return fix_words(project_id, todo, note="Marked as right in the editor")
 
 
 @tool(annotations=ADD, structured_output=True)
@@ -1158,63 +1220,117 @@ def merge_words(project_id: str, first: int, last: int, text: str, note: str = "
     return OpsAdded(op_ids=ids, count=len(ids), note="; ".join(told))
 
 
-def _second_transcriber(proj, progress) -> "words_check.Hear":
-    """The `hear` of check_words: the local Whisper of kit.py (one model load for the whole job), as transcribe.run
-    loads it, on the samples of the project's own sound, with the names of its speakers in the prompt."""
+def _second_transcriber(proj, progress) -> "words_check.HearMany":
+    """The `hear_many` of check_words: the local Whisper of kit.py (one model load for the whole job), as
+    transcribe.run loads it, on the samples of the project's own sound, with the names of its speakers in the prompt.
+    All windows go in one call of faster-whisper's BatchedInferencePipeline, packed in parts of 29 s at most
+    (words_check.batched_hearer)."""
     import kit
     import transcribe
     import words_check
-    from faster_whisper import WhisperModel
+    from faster_whisper import BatchedInferencePipeline, WhisperModel
     if not os.path.exists(os.path.join(kit.WHISPER, "model.bin")):
         raise StudioError("the transcriber is not installed on this Mac: setup_video installs it, then call check_words again")
     progress(0.02, "Reading the sound")
     audio = transcribe._pcm(_audio_of(proj))
     progress(0.05, "Loading the transcriber")
-    model = WhisperModel(kit.WHISPER, device="cpu", compute_type="int8")
+    model = WhisperModel(kit.WHISPER, device="cpu", compute_type="int8", cpu_threads=max(1, min(8, os.cpu_count() or 4)))
     names = sorted(set(_speaker_names(proj, words_of(proj)).values()))
-    return words_check.hearer(model, audio, names)
+    return words_check.batched_hearer(BatchedInferencePipeline(model), audio, names)
+
+
+def _run_word_check(project_id: str, asked: List[int], progress, report_all: bool = False) -> Dict[str, Any]:
+    """Hear the words of `asked` again, keep the result in the video (_store_word_check), and give the result of
+    check_words. The rows given: each word of `asked` when report_all, else each word that is doubtful after the check
+    (under DOUBT_BELOW, or with a proposal)."""
+    import words_check
+    proj = load(project_id)
+    ws = words_of(proj)
+    t0 = time.time()
+    rows: List[Dict[str, Any]] = []
+    if asked:
+        try:
+            got = _second_transcriber(proj, progress)
+            spread = lambda f: progress(0.1 + 0.89 * f, "Hearing the words again")  # noqa: E731
+            if getattr(got, "batched", False):
+                rows = words_check.opinions(ws, _sentences(ws), asked, progress=spread, hear_many=got)
+            else:
+                rows = words_check.opinions(ws, _sentences(ws), asked, got, spread)
+        except StudioError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"check_words stopped while it heard the words again ({se.redact(str(exc))[:200]}): call check_words again") from None
+    seconds = time.time() - t0
+    clip = _clip_of(proj)
+    _store_word_check(project_id if clip is None else clip["of"], rows, asked, seconds)
+    shown = rows if report_all else [r for r in rows if r["proposal"] is not None or (r["confidence"] is not None and float(r["confidence"]) < DOUBT_BELOW)]
+    proposals = {(p["first"], p["last"], p["text"]) for r in shown if (p := r["proposal"]) is not None}
+    return {"count": len(shown), "heard": len(asked), "proposals": len(proposals), "agree": sum(1 for r in shown if r["agree"]),
+            "seconds": round(seconds, 1), "words": shown}
+
+
+def _spoken_in_part(proj, ws: List[Dict[str, Any]]) -> List[int]:
+    return [i for i in _in_part(proj, ws) if se.is_spoken(ws[i])]
 
 
 @tool(annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False), structured_output=True)
-def check_words(project_id: str, indices: Optional[List[int]] = None) -> JobState:
-    """A second opinion on the doubtful words (list_doubtful_words), or on the words of `indices`: the local Whisper
-    hears again the sentence of each word (8 s at most, with 0.5 s on each side) and its words are compared by time.
-    A job: poll get_job. Its result: count, proposals (the count of different proposals), agree (the count of words
-    that the second transcriber heard the same), seconds (the time of the job), and words, one for each word:
-    {"index", "text", "confidence", "second": what Whisper heard at that time (one word, a few, or ""),
-    "second_confidence", "agree", "proposal": {"first", "last", "text"} or null}. The job writes nothing into the
-    project. Read each proposal in its sentence: apply one that the context supports with fix_words (first == last,
-    one word) or merge_words (first < last, or more words than first to last). A name, a place or a number that the
-    two transcribers do not agree on is a question for the person."""
-    import words_check
+def check_words(project_id: str, indices: Optional[List[int]] = None, every_word: Optional[bool] = None) -> JobState:
+    """A second opinion on words: the local Whisper hears again the sentence of each word (8 s at most, with 0.5 s
+    on each side), all windows in one batched pass, and its words are compared by time. The words: those of
+    `indices`; else each spoken word when every_word is true; else the doubtful words (list_doubtful_words). Use
+    every_word only on a short part: the comparison by time is not exact, and on a whole episode it proposed other
+    words for about 4 of 10 sure words. The import checks the doubtful words already. A job: poll
+    get_job. Its result: heard (the words heard), count (the rows given), proposals (the count of different
+    proposals), agree, seconds, and words: a row for each word of `indices`, else for each word that is doubtful after
+    the check: {"index", "text", "confidence", "second": what Whisper heard at that time (one word, a few, or ""),
+    "second_confidence", "agree", "proposal": {"first", "last", "text"} or null}. The result is kept in the video:
+    a word where the second transcriber proposes other words is doubtful, also when the first one was sure of it, and
+    the editor shows it to the person (Check words). The job changes no op. Read each proposal in its sentence: apply
+    one that the context supports with fix_words (first == last, one word) or merge_words (first < last, or more words
+    than first to last), and keep a word that is right with mark_words_read. A name, a place or a number that the two
+    transcribers do not agree on is a question for the person."""
     proj = load(project_id)
     ws = words_of(proj)
     if not ws:
         raise StudioError("this video has no words to check; transcribe_again finds its words")
-    if indices is None:
-        asked = _doubtful(proj, ws)
-    else:
+    if indices is not None:
         bad = [i for i in indices if isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < len(ws)]
         if bad:
             raise StudioError(f"indices must be word indices from 0 to {len(ws) - 1} (get_transcript shows them), got {bad[0]!r}")
         _words_in_part(proj, ws, list(indices))
         asked = sorted(set(indices))
+    elif every_word:
+        asked = _spoken_in_part(proj, ws)
+    else:
+        asked = _doubtful(proj, ws)
 
     def work(job_id: str, progress) -> Dict[str, Any]:
-        t0 = time.time()
-        rows: List[Dict[str, Any]] = []
-        if asked:
-            try:
-                hear = _second_transcriber(proj, progress)
-                rows = words_check.opinions(ws, _sentences(ws), asked, hear, lambda f: progress(0.1 + 0.89 * f, "Hearing the words again"))
-            except StudioError:
-                raise
-            except Exception as exc:
-                raise RuntimeError(f"check_words stopped while it heard the words again ({se.redact(str(exc))[:200]}): call check_words again") from None
-        proposals = {(p["first"], p["last"], p["text"]) for r in rows if (p := r["proposal"]) is not None}
-        return {"count": len(rows), "proposals": len(proposals), "agree": sum(1 for r in rows if r["agree"]),
-                "seconds": round(time.time() - t0, 1), "words": rows}
+        return _run_word_check(project_id, asked, progress, report_all=indices is not None)
     return _start_job(project_id, "transcribe", work)
+
+
+def _doubtful_view(proj, ws: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    second = _second_opinions(proj)
+    return [{"index": i, "confidence": round(float(ws[i]["confidence"]), 3) if ws[i].get("confidence") is not None else None,
+             "second": second[i]["second"] if i in second else None, "proposal": second[i]["proposal"] if i in second else None}
+            for i in _doubtful(proj, ws)]
+
+
+def _check_sentence(got: Dict[str, Any]) -> str:
+    n = got["count"]
+    h = got["heard"]
+    if h == 0:
+        return "No doubtful word to hear again"
+    return f"{h} word{'s' if h != 1 else ''} heard again in {got['seconds']:g} s: {n} doubtful word{'s' if n != 1 else ''}"
+
+
+def _import_check(pid: str, on: Any) -> str:
+    """The import's step "check" (importer.run): hear the doubtful words of the new video again and keep the result,
+    so the editor shows the second opinion of each one at once. Its sentence is the detail of the step. Not each
+    word: on her episode a check of each word proposed other words for 2608 of 6938 words (words_check.batched_hearer)."""
+    proj = load(pid)
+    ws = words_of(proj)
+    return _check_sentence(_run_word_check(pid, _doubtful(proj, ws), lambda f, text="": on(f)))
 
 
 def _doubtful_in_export(proj) -> int:
@@ -3544,7 +3660,8 @@ def import_video(source: str, name: Optional[str] = None, session: Optional[str]
 
     def work(job_id, progress):
         try:
-            result = importer.run(pid, source, path_of=lambda p, *rest: _path(p, *rest), load=load, update=update, progress=progress)
+            result = importer.run(pid, source, path_of=lambda p, *rest: _path(p, *rest), load=load, update=update, progress=progress,
+                                  check=_import_check)
         except Exception as exc:
             def failed(p):
                 for s in p["pipeline"]:
@@ -3601,7 +3718,7 @@ def import_cameras(sources: List[str], people: List[str], name: Optional[str] = 
     def work(job_id, progress):
         try:
             result = importer.run_cameras(pid, list(sources), path_of=lambda p, *rest: _path(p, *rest), load=load, update=update,
-                                          progress=progress, speakers_of=speakers_of)
+                                          progress=progress, speakers_of=speakers_of, check=_import_check)
         except Exception as exc:
             def failed(p):
                 for s in p["pipeline"]:
@@ -3665,6 +3782,7 @@ def transcribe_again(project_id: str, replace_given: bool = False) -> JobState:
             words = _heard_words(p)
             lost = _follow_word_fixes(p, words)
             _forget_cut_words(p)  # the indices of a new transcript name other words
+            p.pop("word_check", None)  # its rows name the indices of the old words
             spk = sorted({w.get("speaker", 0) for w in words})
             if len(spk) != len(old):
                 p["speakers"] = {str(s): f"Speaker {i + 1}" for i, s in enumerate(spk)}
@@ -3679,7 +3797,12 @@ def transcribe_again(project_id: str, replace_given: bool = False) -> JobState:
             return _follow_word_fixes(p, _heard_words(p))
         for c in _clips(project_id):
             lost = lost + update(c["id"], follow)
-        return {**got, "fixes_lost": lost}
+        # The check of the new words, as the import runs it. A failure of the check does not fail the new words.
+        try:
+            check = _import_check(project_id, lambda f: progress(0.99, "Hearing the words again"))
+        except Exception as exc:
+            check = f"no check of the words: {se.redact(str(exc))[:160]}"
+        return {**got, "fixes_lost": lost, "check": check}
 
     return _start_job(project_id, "transcribe", work)
 
@@ -4592,6 +4715,10 @@ def editor_state(project_id: str) -> Dict[str, Any]:
             "renders": [{"id": f"v{r['n']}", "files": r["files"], "checks": r["checks"]} for r in proj["renders"]],
             "preview": proj.get("preview"), "jobs": [j[:-5] for j in jobs if j.endswith(".json")],
             "picture": _picture_view(proj),  # what each output frame is, from the render's own picture_of
+            # The doubtful words of the part, from their one owner (_doubtful), in order: {index, confidence (null
+            # when the transcript has none), second (what the second transcriber heard, null before a check),
+            # proposal ({first, last, text} or null)}. The script marks them, and Check words walks them.
+            "doubtful": _doubtful_view(proj, ws),
             "media_url": _media_url(project_id), "peaks": _peaks(proj) if os.path.exists(_abs(proj["master"])) else None,
             # The name of each speaker that has one, {speaker id as text: name}, from the one rule that each tool uses
             # (_speaker_names): the page shows these names, and a speaker that is not here has none.
@@ -5044,7 +5171,7 @@ def build_server() -> MCPServer:
     apps.add_html_resource(EDITOR_URI, open(EDITOR_HTML, encoding="utf-8").read(), name="Video Studio",
                            csp=ResourceCsp(connect_domains=[f"http://127.0.0.1:{port}"], resource_domains=[f"http://127.0.0.1:{port}"]),
                            prefers_border=False)
-    server = MCPServer("video-studio", instructions=__doc__, version="0.17.0",
+    server = MCPServer("video-studio", instructions=__doc__, version="0.18.0",
                        cache_hints={"tools/list": CacheHint(ttl_ms=3_600_000, scope="public")},
                        extensions=[apps, Skills(SKILLS_ROOT)])
     for kind, fn, kw in _DEFERRED:

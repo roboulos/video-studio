@@ -19,6 +19,8 @@ import type { Clock } from "./project"
 import { ProposalLabel, type ScriptReview, paragraphParts } from "./Proposals"
 import type { ScriptLive } from "./Live"
 import { WordField, saveWordFix } from "./WordFix"
+import { CheckWordsButton, CheckWordsPanel } from "./CheckWords"
+import type { Doubt } from "./project"
 
 type Props = { host: Host; projectId: string; st: State; d: Derived; clk: Clock; sel: Sel; setSel: (s: Sel) => void; seek: (t: number, play?: boolean) => void; act: (fn: () => Promise<unknown>) => Promise<void>; hist: History; cutSel: () => void; fresh: string[]
   /** The index of the word that has its fix field open, or null. */
@@ -30,7 +32,9 @@ type Props = { host: Host; projectId: string; st: State; d: Derived; clk: Clock;
    *  first and the last selected word. A clip makes no clip, so there the button is absent. */
   makeClip: { k: "offered"; open: (from: number, to: number) => void } | { k: "in a clip" }
   /** The marks of the live layer (Live.tsx): a comment on words, and the Comment button of the selection. */
-  live: ScriptLive }
+  live: ScriptLive
+  /** The doubtful words of the part (editor_state.doubtful): each has a dotted mark, and Check words walks them. */
+  doubts: Doubt[] }
 
 function NameSpeaker({ host, projectId, v, quote, act }: { host: Host; projectId: string; v: Voice; quote: string; act: Props["act"] }) {
   const [open, setOpen] = useState(false)
@@ -61,7 +65,9 @@ export const scriptView: { toWord: ((k: number, block: ScrollLogicalPosition) =>
 /** The letters of one line of a sentence in the script column, for the height of a sentence that was not drawn yet. */
 const LETTERS_A_LINE = 34
 
-export function Script({ host, projectId, st, d, clk, sel, setSel, seek, act, hist, cutSel, fresh, fixing, setFixing, askReset, review, live, makeClip }: Props) {
+export function Script({ host, projectId, st, d, clk, sel, setSel, seek, act, hist, cutSel, fresh, fixing, setFixing, askReset, review, live, makeClip, doubts }: Props) {
+  const doubtful = useMemo(() => new Set(doubts.map((x) => x.i)), [doubts])
+  const [checking, setChecking] = useState(false)
   // The label of each proposal, by the id of the proposal. The current proposal comes into view when it changes.
   const labelEls = useRef(new Map<string, HTMLElement>())
   useEffect(() => {
@@ -263,6 +269,7 @@ export function Script({ host, projectId, st, d, clk, sel, setSel, seek, act, hi
         <div className="flex h-10 shrink-0 items-center justify-between border-b pr-1.5 pl-4">
           <span className="text-xs text-muted-foreground">{paras.length} {st.sentences === null || st.sentences instanceof Unread ? "speaker turns" : "sentences"} · {st.words.length} words</span>
           <span className="flex items-center gap-0.5">
+            <CheckWordsButton count={doubts.length} open={() => setChecking(true)} />
             <Tooltip><TooltipTrigger render={<Button type="button" variant="ghost" size="icon-sm" aria-label="Search script" onClick={openFind} />}><SearchIcon /></TooltipTrigger><TooltipContent>Search the script · ⌘F</TooltipContent></Tooltip>
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button type="button" variant="ghost" size="icon-sm" aria-label="More script actions" />}><EllipsisIcon /></DropdownMenuTrigger>
@@ -274,6 +281,7 @@ export function Script({ host, projectId, st, d, clk, sel, setSel, seek, act, hi
           </span>
         </div>
       )}
+      {checking ? <CheckWordsPanel projectId={projectId} st={st} doubts={doubts} hist={hist} seek={seek} toWord={toWord} close={() => setChecking(false)} /> : null}
       {!d.multiCam && st.naming === "unnamed" ? (
         <div className="flex flex-wrap items-center gap-2 border-b bg-muted/40 px-4 py-2.5 text-[12.5px]">
           <strong className="font-semibold">Who is speaking?</strong>
@@ -313,7 +321,7 @@ export function Script({ host, projectId, st, d, clk, sel, setSel, seek, act, hi
                     const claude = claudeSpans.some((o) => o.s < w.e && o.e > w.s)
                     if (fixing === k) return <WordField key={"fix-" + k} word={w} save={(text) => fixWord(k, text)} close={() => setFixing(null)} />
                     return [live.before(k),
-                      <span key={k} ref={(el) => { wordEls.current[k] = el }} className="vs-w" {...live.word(k)} data-i={k} data-proposed={proposedBy.get(k)} data-filler={w.filler} data-cut={cut} data-sel={inSel} data-hit={hitWords.has(k)} data-hit-now={at >= 0 && k >= hits[at].from && k <= hits[at].to} data-claude={claude}
+                      <span key={k} ref={(el) => { wordEls.current[k] = el }} className="vs-w" {...live.word(k)} data-i={k} data-proposed={proposedBy.get(k)} data-filler={w.filler} data-cut={cut} data-sel={inSel} data-hit={hitWords.has(k)} data-hit-now={at >= 0 && k >= hits[at].from && k <= hits[at].to} data-claude={claude} data-doubt={doubtful.has(w.i)}
                         onMouseDown={(e) => { e.preventDefault(); const had = document.activeElement; if (had instanceof HTMLElement && had !== document.body) had.blur();
                           // A press on a word of a proposal makes that proposal the current one of the review.
                           const owner = proposedBy.get(k); if (owner !== undefined) review.pick(owner)

@@ -14,7 +14,7 @@ with times (a test gives a stand-in). hearer: the `hear` of a faster-whisper mod
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -25,6 +25,10 @@ SENTENCE_ENDS = (".", "?", "!", ",", ";", ":")
 
 Heard = Dict[str, object]           # {"text", "start", "end", "confidence"}: a word that the second transcriber heard
 Hear = Callable[[float, float], List[Heard]]
+# The words of each span (start, end) in master seconds, for all spans in one call, with a progress of 0 to 1.
+HearMany = Callable[[List[Tuple[float, float]], Callable[[float], None]], List[List[Heard]]]
+BATCH = 8           # the parts that the model hears in one batch (faster-whisper BatchedInferencePipeline)
+CHUNK_S = 29.0     # the longest part that the model hears: Whisper hears 30 s at most, and pads a shorter part to 30 s
 
 
 @dataclass
@@ -93,8 +97,8 @@ def _proposal_text(words: Sequence[Dict[str, object]], heard: List[Heard], first
     return " ".join(parts)
 
 
-def opinions(words: Sequence[Dict[str, object]], sentences: Sequence[Sequence[int]], indices: Sequence[int], hear: Hear,
-             progress: Callable[[float], None] = lambda f: None) -> List[Dict[str, object]]:
+def opinions(words: Sequence[Dict[str, object]], sentences: Sequence[Sequence[int]], indices: Sequence[int], hear: Optional[Hear] = None,
+             progress: Callable[[float], None] = lambda f: None, hear_many: Optional[HearMany] = None) -> List[Dict[str, object]]:
     """For each word of `indices`: {"index", "text", "confidence", "second", "second_confidence", "agree", "proposal"}.
     second: the words that `hear` heard at the time of the word (one word, a few, or "" when it heard none there).
     agree: the two have the same letters. proposal: {"first", "last", "text"} when they differ and the second
@@ -102,9 +106,16 @@ def opinions(words: Sequence[Dict[str, object]], sentences: Sequence[Sequence[in
     word for two written words gives first < last ("Sun" "Flowers" -> "sunflowers")."""
     starts = {first for first, _ in sentences}
     wins = windows(words, sentences, indices)
+    if hear_many is None:
+        if hear is None:
+            raise ValueError("opinions needs hear or hear_many")
+        heard_all = [hear(win.start, win.end) for win in wins]
+    else:
+        # The windows go to the model in one batched call. The alignment below is the same.
+        heard_all = hear_many([(win.start, win.end) for win in wins], lambda f: progress(0.95 * f))
     out: Dict[int, Dict[str, object]] = {}
     for k, win in enumerate(wins):
-        heard = [h for h in hear(win.start, win.end) if _bare(str(h["text"]))]
+        heard = [h for h in heard_all[k] if _bare(str(h["text"]))]
         # The transcript words of the window: the words of the sentence of its doubtful words. A proposal never
         # reaches into the sentence before or after, also when the model heard those words with loose times.
         # The bounds are sentence ends, not speaker changes: the speaker of one word can be wrong.
@@ -192,3 +203,64 @@ def hearer(model, audio: np.ndarray, names: Sequence[str]) -> Hear:
                                 "confidence": round(float(w.probability), 3)})
         return out
     return hear
+
+
+def chunks(spans: Sequence[Tuple[float, float]], longest: float = CHUNK_S) -> List[Tuple[float, float]]:
+    """The parts of the sound that the model hears for `spans`: the spans in time order, joined while the join is
+    `longest` seconds or less. Whisper pads each part that it hears to 30 s, so a part of 30 s costs as much as one of
+    3 s: 188 windows of one episode fit in fewer parts (round 10: 4.5 s a word, one window at a time)."""
+    # The parts do not overlap: faster-whisper asserts that their sum is not longer than the sound (the every-word
+    # check of a 31 min episode failed there). A part starts where the one before it ends, which is the end of a
+    # window: 0.5 s after a sentence end, in a pause.
+    out: List[Tuple[float, float]] = []
+    for a, b in sorted(spans):
+        if out and max(out[-1][1], b) - out[-1][0] <= longest:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        elif out and b <= out[-1][1]:
+            continue
+        else:
+            out.append((max(a, out[-1][1]) if out else a, b))
+    return out
+
+
+def batched_hearer(pipeline, audio: np.ndarray, names: Sequence[str], batch_size: int = BATCH) -> HearMany:
+    """The `hear_many` of a faster-whisper BatchedInferencePipeline: one transcribe call with clip_timestamps, the
+    parts of `chunks`, `batch_size` parts at a time. The words come in seconds of the whole sound. A word goes to each
+    span that holds its middle, as the window of round 9 held only its own sound.
+    Measured on her episode (mini, 11 Dec 2026): 188 doubtful words in 204.9 s (round 10: 855.3 s). The plain
+    WhisperModel.transcribe with the same parts took 325.5 s. A check of every word (6938) gave 2608 proposals
+    (plain model: 2879): opinions() aligns by time, and that is not exact enough for sure words. So the default
+    check hears the doubtful words only."""
+    import bisect
+    import transcribe
+    prompt = (", ".join(names) + ". " if names else "") + transcribe.PRIMER
+
+    def hear_many(spans: List[Tuple[float, float]], progress: Callable[[float], None] = lambda f: None) -> List[List[Heard]]:
+        out: List[List[Heard]] = [[] for _ in spans]
+        if not spans:
+            return out
+        parts = chunks(spans)
+        total = sum(b - a for a, b in parts) or 1.0
+        order = sorted(range(len(spans)), key=lambda k: spans[k][0])
+        starts = [spans[k][0] for k in order]
+        longest = max(b - a for a, b in spans)
+        segs, _info = pipeline.transcribe(audio, clip_timestamps=[{"start": a, "end": b} for a, b in parts], batch_size=batch_size,
+                                          word_timestamps=True, language="en", initial_prompt=prompt, without_timestamps=True)
+        done = 0.0
+        for s in segs:
+            for w in s.words or []:
+                text = w.word.strip()
+                if not text:
+                    continue
+                mid = (float(w.start) + float(w.end)) / 2
+                # The spans that can hold the middle start at most `longest` seconds before it.
+                for n in range(bisect.bisect_left(starts, mid - longest), bisect.bisect_right(starts, mid)):
+                    a, b = spans[order[n]]
+                    if a <= mid <= b:
+                        out[order[n]].append({"text": text, "start": round(float(w.start), 3), "end": round(float(w.end), 3),
+                                              "confidence": round(float(w.probability), 3)})
+            done = sum(min(b, float(s.end)) - a for a, b in parts if a < float(s.end))
+            progress(min(1.0, done / total))
+        return out
+    hear_many.batched = True  # type: ignore[attr-defined]
+    return hear_many

@@ -39,7 +39,7 @@ MOVED = (
     ("## Subtitles", "subtitles.md",
      "Read `reference/subtitles.md` before you turn subtitles on, change their look, or export with subtitles. "
      "It teaches `set_subtitles`, `list_subtitle_presets`, `get_captions_file`, and the check of the words before an export: "
-     "`list_doubtful_words`, `check_words` and `merge_words`."),
+     "`list_doubtful_words`, `check_words`, `merge_words` and `mark_words_read`."),
     ("## Effects and text", "effects.md",
      "Read `reference/effects.md` before you add a zoom, a text, a blur or a highlight. "
      "It teaches `add_zoom`, `add_text`, `add_blur`, `add_highlight` and `update_op`."),

@@ -4,7 +4,36 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { Host } from "../host"
 import { type State, Unread, cutsOf, effectiveShots, parseState, proposals, visibleRange, voices } from "../model"
 
-export type Loaded = { status: "loading" } | { status: "failed"; reason: string } | { status: "ready"; st: State }
+export type Loaded = { status: "loading" } | { status: "failed"; reason: string } | { status: "ready"; st: State; doubts: Doubt[] }
+
+/** One doubtful word of editor_state.doubtful (the server's _doubtful is its one owner): the transcriber was not sure
+ *  of it, or a second transcriber heard other words there. i is the word's index, as Word.i. */
+export type Doubt = {
+  i: number
+  /** The transcriber's confidence, or null when the transcript has none. */
+  confidence: number | null
+  /** What the second transcriber heard there: { k: "none" } before a check of the word. */
+  second: { k: "none" } | { k: "heard"; text: string }
+  /** The words that the second transcriber proposes over the words first to last, or null. */
+  proposal: { first: number; last: number; text: string } | null
+}
+
+/** Parse editor_state.doubtful once. A row in another shape is left out: the page shows the other words. */
+export function parseDoubts(raw: unknown): Doubt[] {
+  const list = raw !== null && typeof raw === "object" && Array.isArray((raw as { doubtful?: unknown }).doubtful) ? (raw as { doubtful: unknown[] }).doubtful : []
+  const out: Doubt[] = []
+  for (const r of list) {
+    if (r === null || typeof r !== "object") continue
+    const o = r as Record<string, unknown>
+    if (typeof o.index !== "number" || !Number.isInteger(o.index)) continue
+    const p = o.proposal as Record<string, unknown> | null | undefined
+    const proposal = p !== null && typeof p === "object" && Number.isInteger(p.first) && Number.isInteger(p.last) && typeof p.text === "string"
+      ? { first: p.first as number, last: p.last as number, text: p.text } : null
+    out.push({ i: o.index, confidence: typeof o.confidence === "number" ? o.confidence : null,
+      second: typeof o.second === "string" ? { k: "heard", text: o.second } : { k: "none" }, proposal })
+  }
+  return out
+}
 
 /** The playback clock: the video's time, read by the parts that move (playhead, clock, current word). */
 export function makeClock() {
@@ -39,8 +68,9 @@ export function useProject(host: Host, projectId: string) {
 
   const refresh = useCallback(async () => {
     const n = ++asked.current
-    const st = parseState(await host.call("editor_state", { project_id: projectId }))
-    if (n > shown.current) { shown.current = n; setLoaded({ status: "ready", st }) }
+    const raw = await host.call("editor_state", { project_id: projectId })
+    const st = parseState(raw)
+    if (n > shown.current) { shown.current = n; setLoaded({ status: "ready", st, doubts: parseDoubts(raw) }) }
     return st
   }, [host, projectId])
 

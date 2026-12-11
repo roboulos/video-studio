@@ -1,6 +1,6 @@
 {
  "name": "video-studio",
- "version": "0.17.0",
+ "version": "0.18.0",
  "description": "Edit talk videos from a script and notes: cut words, pick the camera per moment, preview at once, export a checked 9:16 video and an MP3.",
  "author": {
   "name": "Robert Boulos (Snappy)"

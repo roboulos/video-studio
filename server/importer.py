@@ -7,10 +7,11 @@ Steps (each written to project["pipeline"] as it starts and ends, so an editor c
               the source's shape kept, long side at most 1920, 30 fps, AAC 48 kHz
   preview     a small copy for instant playback in the editor
   transcribe  words, speakers and fillers (Deepgram nova-3); a missing key or tool skips it with the reason
+  check       a second opinion on each doubtful word (one batched pass of the local Whisper); a failure skips it with the reason
   look        counts what can be tightened: fillers with a pause on both sides, pauses longer than 1.5 s
 
 One talk filmed on 2 to 4 cameras (run_cameras) has the steps receive (each camera), sync, mix, master, preview,
-transcribe and look. Sync, mix and the framing call multicam_sync.py; the speaker plan calls speaker_turns.py.
+transcribe, check and look. Sync, mix and the framing call multicam_sync.py; the speaker plan calls speaker_turns.py.
 """
 from __future__ import annotations
 
@@ -30,11 +31,11 @@ import transcribe
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STEPS = [("receive", "Receiving the video"), ("prepare", "Preparing it for editing"), ("preview", "Making the preview"),
-         ("transcribe", "Transcribing words and speakers"), ("look", "Finding fillers and long pauses")]
+         ("transcribe", "Transcribing words and speakers"), ("check", "Checking the words"), ("look", "Finding fillers and long pauses")]
 CAMERA_STEPS = [("receive", "Receiving the cameras"), ("sync", "Syncing the cameras by their sound"),
                 ("mix", "Mixing the sound of the mics"), ("master", "Switching the picture to whoever talks"),
                 ("preview", "Making the preview"), ("transcribe", "Transcribing words and speakers"),
-                ("look", "Finding fillers and long pauses")]
+                ("check", "Checking the words"), ("look", "Finding fillers and long pauses")]
 FILLERS = {"uh", "um", "uhm", "umm", "er", "erm", "ah", "hmm", "mm", "mhm"}
 # The peak-to-sidelobe ratio of GCC-PHAT under which multicam_sync.estimate_sync_and_drift calls a sync unreliable.
 SYNC_MIN_PSR = 5.0
@@ -60,6 +61,22 @@ def _ffmpeg_progress(cmd: List[str], dur: float, on: Callable[[float], None]) ->
     err = p.stderr.read()
     if p.wait() != 0:
         raise RuntimeError(se.redact(err.strip().splitlines()[-1] if err.strip() else "ffmpeg failed"))
+
+
+def _check_step(pid: str, words: List[Dict], check, step) -> None:
+    """The step "check", written through `step` (_stepper): `check(pid, on_progress)` hears the doubtful words again
+    and keeps the second opinion in the project (studio_mcp._import_check). It gives the sentence of the step. A
+    failure skips the step with the reason: the import goes on, and the words stay as the transcriber wrote them."""
+    if not words or check is None:
+        step("check", "skipped", "No words to check" if not words else "No second transcriber here")
+        return
+    step("check", "working", "Checking the words")
+    try:
+        said = check(pid, lambda f: step("check", "working", "Checking the words", f))
+    except Exception as e:
+        step("check", "skipped", f"No check of the words: {se.redact(str(e))[:160]}")
+    else:
+        step("check", "done", said)
 
 
 def _stepper(pid: str, steps: List, update: Callable, progress: Callable[[float, str], None]) -> Callable:
@@ -98,7 +115,7 @@ def _edit_master_args() -> List[str]:
 
 
 def run(pid: str, source: str, *, path_of: Callable[..., str], load: Callable, update: Callable,
-        progress: Callable[[float, str], None]) -> Dict:
+        progress: Callable[[float, str], None], check: Optional[Callable[..., str]] = None) -> Dict:
     """Do every step; each step's state is saved before and after it runs."""
     step = _stepper(pid, STEPS, update, progress)
 
@@ -135,7 +152,7 @@ def run(pid: str, source: str, *, path_of: Callable[..., str], load: Callable, u
     update(pid, lambda p: p.__setitem__("preview", info))
     step("preview", "done", f"{os.path.getsize(prev) // 1_000_000} MB")
 
-    words = _transcribe_and_look(pid, master, step, path_of=path_of, load=load, update=update)
+    words = _transcribe_and_look(pid, master, step, path_of=path_of, load=load, update=update, check=check)
     return {"project_id": pid, "duration_sec": round(m["duration"], 3), "words": len(words)}
 
 
@@ -145,8 +162,9 @@ def _thumb(pid: str, master: str, m: Dict, path_of: Callable[..., str]) -> None:
 
 
 def _transcribe_and_look(pid: str, master: str, step: Callable, *, path_of: Callable[..., str], load: Callable,
-                         update: Callable, speakers_of: Optional[Callable[[Dict, List[Dict]], Dict[str, str]]] = None) -> List[Dict]:
-    """The steps transcribe and look. speakers_of gives the names of the speakers from the project and its words (a
+                         update: Callable, speakers_of: Optional[Callable[[Dict, List[Dict]], Dict[str, str]]] = None,
+                         check: Optional[Callable[..., str]] = None) -> List[Dict]:
+    """The steps transcribe, check (_check_step) and look. speakers_of gives the names of the speakers from the project and its words (a
     talk on several cameras: the person of the camera that the plan shows while a speaker talks); the speakers are
     then named, and setup does not ask who speaks."""
     step("transcribe", "working", "Transcribing words and speakers")
@@ -177,6 +195,8 @@ def _transcribe_and_look(pid: str, master: str, step: Callable, *, path_of: Call
                 p["speakers_named"] = sorted(named)
         update(pid, heard)
         step("transcribe", "done", f"{got['words']} words, {got['speakers']} speaker{'s' if got['speakers'] != 1 else ''}")
+
+    _check_step(pid, words, check, step)
 
     # look
     step("look", "working", "Finding fillers and long pauses")
@@ -225,7 +245,8 @@ def _camera_of_speakers(turns: List[Dict], mics: List[np.ndarray]) -> Dict[int, 
 
 
 def run_cameras(pid: str, sources: List[str], *, path_of: Callable[..., str], load: Callable, update: Callable,
-                progress: Callable[[float, str], None], speakers_of: Callable[[Dict, List[Dict]], Dict[str, str]]) -> Dict:
+                progress: Callable[[float, str], None], speakers_of: Callable[[Dict, List[Dict]], Dict[str, str]],
+                check: Optional[Callable[..., str]] = None) -> Dict:
     """One talk filmed on 2 to 4 cameras to one project. Camera A is the first source. Each step is saved into
     project["pipeline"] as it starts and ends."""
     import multicam_sync as ms
@@ -349,5 +370,5 @@ def run_cameras(pid: str, sources: List[str], *, path_of: Callable[..., str], lo
     update(pid, lambda p: p.__setitem__("preview", prev))
     step("preview", "done", f"{prev['bytes'] // 1_000_000} MB")
 
-    words = _transcribe_and_look(pid, master, step, path_of=path_of, load=load, update=update, speakers_of=speakers_of)
+    words = _transcribe_and_look(pid, master, step, path_of=path_of, load=load, update=update, speakers_of=speakers_of, check=check)
     return {"project_id": pid, "duration_sec": round(m["duration"], 3), "words": len(words), "cameras": len(sources)}
