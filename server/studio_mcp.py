@@ -4,7 +4,7 @@ studio_mcp.py: an MCP server that edits multi-camera talk recordings, shaped lik
 working on our own files. Official MCP Python SDK (MCPServer, v2), stdio transport.
 
 A project holds: a master video (the synced, switched render), its camera sources, a word transcript
-(made by Whisper on this Mac, master time; a word can be wrong) and an ordered list of typed edit ops. Nothing is
+(made by a connected service, Deepgram, ElevenLabs or AssemblyAI, else by Whisper on the person's computer as a backup; master time; a word can be wrong) and an ordered list of typed edit ops. Nothing is
 destructive: ops are added and removed, and each render compiles the current op list (smartedit.py) into a new file.
 
 Times: every tool takes milliseconds and says which timeline they are on. "master" is the master video.
@@ -44,6 +44,11 @@ PROJECTS = os.path.join(ROOT, "projects")
 sys.path.insert(0, HERE)
 import kit
 import quiet  # noqa: E402
+import services  # noqa: E402
+import logging  # noqa: E402
+# The service SDKs log each HTTP request at INFO through httpx. The URL holds the keyterms (names of people), and stderr
+# is the host's log: keep only warnings.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 import smartedit as se  # noqa: E402
 
 FILLERS = {"uh", "um", "uhm", "umm", "er", "erm", "ah", "hmm", "mm", "mhm"}
@@ -576,7 +581,7 @@ def list_projects() -> List[ProjectRow]:
                 p = load(pid)
                 pipe = p.get("pipeline") or []
                 failed = next((s for s in pipe if s["status"] == "failed"), None)
-                active = next((s for s in pipe if s["status"] in ("working", "pending")), None)
+                active = next((s for s in pipe if s["status"] in ("working", "pending") and not s.get("background")), None)
                 status = "failed" if failed else ("working" if active else "ready")
                 step = (failed or active or {}).get("detail") or (failed or active or {}).get("label", "")
                 shape = p.get("shape") or {}
@@ -599,7 +604,7 @@ def create_project(project_id: str, name: str, master: str, transcript: str, cam
     cameras: [{"id": "A", "person": "Host", "media": path|gdrive:<id>, "offset_sec": source time at master 0,
                "vf": ffmpeg chain that frames this camera like the master}]
     A video with one picture has no cameras: give an empty list. Cameras that are given need an id each, and no id
-    two times. The project gets its date, and its size and length from the master when that file is on this Mac
+    two times. The project gets its date, and its size and length from the master when that file is on this computer
     (list_projects shows them). With a master that comes later, the size and the length are read when it is there.
     transcript: a JSON with word times on the master, in the shape transcribe.py writes
     (results.channels[0].alternatives[0].words: word, punctuated_word, start, end, confidence, speaker).
@@ -619,7 +624,7 @@ def create_project(project_id: str, name: str, master: str, transcript: str, cam
             "cameras": cameras, "audio_media": audio_media, "master_edl": master_edl, "split_media": split_media, "ops": [], "renders": []}
     local = _abs(master)
     if os.path.exists(local):
-        # The size and the length of the video, read one time from the master. A master that is not on this Mac yet
+        # The size and the length of the video, read one time from the master. A master that is not on this computer yet
         # (a link, a file that comes later) has no shape here: _size and _duration read it when the file is there.
         m = se.probe(local)
         proj["shape"] = {"w": m["w"], "h": m["h"], "duration": round(m["duration"], 3)}
@@ -637,7 +642,9 @@ def get_transcript(project_id: str, start_ms: int = 0, end_ms: Optional[int] = N
     leading '~'. A word of a proposed cut (it waits for the person and removes nothing) is marked with a leading '?',
     and its line ends with '(proposed <op id>: <reason>)' for each proposal on it: accept_ops or decline_ops takes
     that op id. A word that fix_words corrected shows its corrected text.
-    The words come from Whisper on this Mac and can be wrong: when they do not match the sound, transcribe_again makes
+    The words come from a connected service (Deepgram, ElevenLabs or AssemblyAI) or from Whisper on the person's computer
+    as a backup (list_services), and
+    can be wrong: when they do not match the sound, transcribe_again makes
     them again. A doubtful word (the transcriber's confidence is under 0.6 and no fix_words covers it) is marked with
     a leading '!': list_doubtful_words lists these words, and check_words gives a second opinion on them.
     A clip gives only the words of its part, with the indices of the video that it comes from.
@@ -1230,7 +1237,8 @@ def _second_transcriber(proj, progress) -> "words_check.HearMany":
     import words_check
     from faster_whisper import BatchedInferencePipeline, WhisperModel
     if not os.path.exists(os.path.join(kit.WHISPER, "model.bin")):
-        raise StudioError("the transcriber is not installed on this Mac: setup_video installs it, then call check_words again")
+        raise StudioError("check_words uses the local Whisper (1622 MB), and it is not on your computer because a service transcribes "
+                          "(list_services). The words of a service carry its own confidence: list_doubtful_words lists the low ones")
     progress(0.02, "Reading the sound")
     audio = transcribe._pcm(_audio_of(proj))
     progress(0.05, "Loading the transcriber")
@@ -1333,6 +1341,12 @@ def _import_check(pid: str, on: Any) -> str:
     return _check_sentence(_run_word_check(pid, _doubtful(proj, ws), lambda f, text="": on(f)))
 
 
+def _import_fillers(pid: str) -> int:
+    """The import's count of fillers that can go: the fillers that remove_fillers cuts (its plan), so the count that
+    setup_video offers is the count that the cut removes."""
+    return sum(1 for f in _filler_plan(load(pid))[0] if f["will_cut"])
+
+
 def _doubtful_in_export(proj) -> int:
     """The doubtful words that an export of the project shows: the doubtful words that no applied cut removes."""
     ws = words_of(proj)
@@ -1359,6 +1373,37 @@ class Silences(TypedDict):
     count: int
     seconds: float
     ranges: List[TimeRange]
+
+
+def _master_step(proj) -> Optional[Dict[str, Any]]:
+    """The pipeline step that makes the master of this project (for a clip: of its video), while it is pending or
+    working; None when no step makes it now."""
+    owner = proj
+    if isinstance(proj.get("clip"), dict) and proj["clip"].get("of"):
+        try:
+            owner = load(str(proj["clip"]["of"]))
+        except Exception:
+            return None
+    return next((s for s in owner.get("pipeline") or [] if s["id"] == "master" and s["status"] in ("pending", "working")), None)
+
+
+def _wait_for_master(proj, progress) -> None:
+    """An export of a talk on cameras that starts before its full-quality copy exists waits for it, and says how far
+    it is. The copy failing stops the export with its reason. The project is read again at each look: the import writes
+    the step's state, and a copy read once never changes (a wait on it never ended)."""
+    master = _abs(proj["master"])
+    while not os.path.exists(master):
+        proj = load(proj["id"])  # a project that is gone raises here, and the export stops
+        st = _master_step(proj)
+        if st is None:
+            if os.path.exists(master):
+                return
+            owner = load(str(proj["clip"]["of"])) if isinstance(proj.get("clip"), dict) and proj["clip"].get("of") else proj
+            failed = next((s for s in owner.get("pipeline") or [] if s["id"] == "master" and s["status"] == "failed"), None)
+            raise RuntimeError("the full-quality copy could not be made: " + (failed["detail"] if failed else "it is missing") + ". Import the cameras again")
+        if progress:
+            progress(0.0, f"Waiting for the full-quality copy: {round(float(st.get('progress') or 0) * 100)} %")
+        time.sleep(1.0)
 
 
 def _audio_of(proj) -> str:
@@ -2603,10 +2648,10 @@ def export_clips(project_id: str, clip_ids: Optional[List[str]] = None,
         if _unchanged_since_render(c):
             skipped.append({"clip_id": c["id"], "reason": f"no change since its newest render v{c['renders'][-1]['n']}"})
             continue
-        if not os.path.exists(_abs(c["master"])):
+        if not os.path.exists(_abs(c["master"])) and _master_step(c) is None:
             raise StudioError("the video is still being prepared: wait for the import to finish")
         _camera_gate(c, missing_cameras)  # a camera that cannot be read is refused here, before a job starts
-        _burn_plan(c["id"], c, None)  # a burn that this Mac cannot make is refused here, before a job starts
+        _burn_plan(c["id"], c, None)  # a burn that this computer cannot make is refused here, before a job starts
         text_count = sum(1 for o in c["ops"] if o["op"] in se.effects.BURNED_KINDS)
         if text_count:
             _texts_ready(text_count)
@@ -2771,14 +2816,14 @@ def remove_subtitle_language(project_id: str, language: str) -> Dict[str, Any]:
 
 
 def _burn_ready() -> None:
-    """Refuse, with the way out, when this Mac cannot burn subtitles now: the ffmpeg that the server uses needs the
+    """Refuse, with the way out, when this computer cannot burn subtitles now: the ffmpeg that the server uses needs the
     filter `subtitles`, and the font files must exist."""
     path_before = os.environ.get("PATH")
     kit.use_ffmpeg()  # the studio's own ffmpeg has libass; an ffmpeg from elsewhere on PATH may not
     if os.environ.get("PATH") != path_before:
         se.has_videotoolbox.cache_clear()  # the answer belonged to the ffmpeg that was first on PATH before
     if not se.has_subtitles_filter():
-        raise StudioError("this Mac's ffmpeg cannot burn subtitles yet (it has no 'subtitles' filter): studio_next shows when "
+        raise StudioError("the studio's ffmpeg cannot burn subtitles yet (it has no 'subtitles' filter): studio_next shows when "
                           "Video Studio's own tools are ready. Until then, call start_render with subtitles=False and give the "
                           "person the captions from get_captions_file")
     try:
@@ -2803,12 +2848,12 @@ def _burn_plan(project_id: str, proj, subtitles: Optional[bool]) -> Optional[cap
 
 
 def _texts_ready(count: int) -> None:
-    """Refuse, with the way out, when this Mac cannot draw the texts of a video now. A text is burned on the same
+    """Refuse, with the way out, when this computer cannot draw the texts of a video now. A text is burned on the same
     road as the subtitles, so _burn_ready is the one check, and its sentence is the cause."""
     try:
         _burn_ready()
     except StudioError as exc:
-        raise StudioError(f"this video has {count} text ops and this Mac cannot draw a text on the picture now: studio_next shows when "
+        raise StudioError(f"this video has {count} text ops and the studio cannot draw a text on the picture now: studio_next shows when "
                           f"Video Studio's own tools are ready, and remove_op takes a text away. The cause: {exc}") from None
 
 
@@ -2989,8 +3034,12 @@ def decline_ops(project_id: str, op_ids: List[str]) -> RemovedMany:
     return RemovedMany(removed=gone, count=len(gone))
 
 
-def _checks(out: str, words, cuts) -> Dict[str, Any]:
-    dec = subprocess.run(["ffmpeg", "-v", "error", "-hwaccel", "videotoolbox", "-i", out, "-f", "null", "-"], capture_output=True, text=True)
+def _checks(out: str, words, cuts, decoded: Optional[List[str]] = None) -> Dict[str, Any]:
+    """The checks of an export. decoded: the decode errors that the render found in its pieces and at its joins
+    (smartedit.render, stats["decode_errors"]). None decodes the whole file here, which takes minutes for an episode."""
+    if decoded is None:
+        dec = subprocess.run(["ffmpeg", "-v", "error", "-hwaccel", "videotoolbox", "-i", out, "-f", "null", "-"], capture_output=True, text=True)
+        decoded = dec.stderr.strip().splitlines()[:5]
     d = se.ffprobe_json(out, "-show_streams")
     dur = {s["codec_type"]: float(s["duration"]) for s in d["streams"]}
     # A cut lands on a frame, so an edge less than one frame into a word that touches its neighbour is the best any
@@ -2999,17 +3048,19 @@ def _checks(out: str, words, cuts) -> Dict[str, Any]:
     frame = 1.0 / fps
     inside = [(round(edge, 3), w.get("word", "")) for a, b in cuts for edge in (a, b) for w in words
               if min(edge - w["start"], w["end"] - edge) > frame]
-    return {"decode_errors": dec.stderr.strip().splitlines()[:5], "video_sec": dur.get("video"), "audio_sec": dur.get("audio"),
+    return {"decode_errors": decoded[:5], "video_sec": dur.get("video"), "audio_sec": dur.get("audio"),
             "av_drift_ms": round(abs(dur.get("video", 0) - dur.get("audio", 0)) * 1000, 1), "cuts_inside_words": len(inside),
             "inside_words": inside[:5],
             # The bar is 40 ms, inclusive, compared in rounded milliseconds (103.2 - 103.16 is 0.04000000000000625 in floats).
-            "ok": not dec.stderr.strip() and round(abs(dur.get("video", 0) - dur.get("audio", 0)) * 1000, 1) <= 40.0 and not inside}
+            "ok": not decoded and round(abs(dur.get("video", 0) - dur.get("audio", 0)) * 1000, 1) <= 40.0 and not inside}
 
 
 def _render_job(project_id: str, n: int, formats: List[str], progress=None, subtitles: Optional[bool] = None,
                 missing_cameras: str = "refuse") -> Dict[str, Any]:
     """Compile the current ops and render version n. Runs in a worker thread; state goes to renders/v<n>.json.
     subtitles: see _burn_plan. missing_cameras: see _cameras_for_render."""
+    proj = load(project_id)
+    _wait_for_master(proj, progress)
     proj = load(project_id)
     burn_style = _burn_plan(project_id, proj, subtitles)
     slug = re.sub(r"[^A-Za-z0-9]+", "-", proj["name"]).strip("-")[:60] or "video"
@@ -3058,12 +3109,11 @@ def _render_job(project_id: str, n: int, formats: List[str], progress=None, subt
         if burn_style is None:
             _texts_ready(len(texts) + len(shapes))  # texts or shapes and no subtitles: the burn is for them alone
         burn = _burn_of(proj, burn_style, tl, el)
-    stats = se.render(tl, base + ".mp4", work=base + "-work", log=lambda *a: None, progress=progress, burn=burn)
+    stats = se.render(tl, base + ".mp4", work=base + "-work", log=lambda *a: None, progress=progress, burn=burn,
+                      mp3_path=base + ".mp3" if "audio" in formats else None)
     out["video"] = base + ".mp4"
     if "audio" in formats:
-        subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", out["video"], "-vn", "-c:a", "libmp3lame",
-                        "-b:a", "192k", base + ".mp3"], check=True)
-        out["audio"] = base + ".mp3"
+        out["audio"] = stats.pop("mp3")  # the render made it from the same mixed sound as the video
     fps = se.probe(el.base)["fps"]
     cuts_sec = [tuple(float(t) for t in se.cut_frames(o.start, o.end, el.words, fps)) for o in se.applied_cuts(el.ops)]
     vt = next(t for t in tl.tracks if t.kind == otio.schema.TrackKind.Video)
@@ -3073,7 +3123,7 @@ def _render_job(project_id: str, n: int, formats: List[str], progress=None, subt
     master_dur = float(se._snap(se.probe(el.base)["duration"], fps))
     kept = [[float(a), float(b)] for a, b in se._intervals_minus((se.Fraction(0), se._snap(master_dur, fps)),
                                                               [(se.Fraction(a).limit_denominator(1000000), se.Fraction(b).limit_denominator(1000000)) for a, b in cuts_sec])]
-    checks = _checks(out["video"], [w for w in words_of(proj) if se.is_spoken(w)], cuts_sec)
+    checks = _checks(out["video"], [w for w in words_of(proj) if se.is_spoken(w)], cuts_sec, decoded=stats.get("decode_errors"))
     # The length that the export must have: the intro, and the length of the time map of this render (each kept part
     # of the master at its rate; for a clip, of its range). The picture must have that length within one frame.
     segments = se.segments_of(tl)
@@ -3148,8 +3198,10 @@ def _job_path(project_id: str, job_id: str) -> str:
 def _write_job(project_id: str, job_id: str, **state: Any) -> None:
     p = _job_path(project_id, job_id)
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    json.dump({"job_id": job_id, "pid": os.getpid(), **state}, open(p + ".tmp", "w"))
-    os.replace(p + ".tmp", p)
+    # A temp file of its own for each writer: an import writes its progress from two threads (the preview beside the mix).
+    tmp = f"{p}.{os.getpid()}.{__import__('threading').get_ident()}.tmp"
+    json.dump({"job_id": job_id, "pid": os.getpid(), **state}, open(tmp, "w"))
+    os.replace(tmp, p)
 
 
 def _start_job(project_id: str, kind: str, work) -> JobState:
@@ -3193,6 +3245,7 @@ def _open_job(project_id: str, kind: str, work) -> Tuple[JobState, Any]:
     started = time.time()
     _write_job(project_id, job_id, kind=kind, status="working", progress=0.0, phase="starting", started_at=started, at=started)
     last = [0.0]
+    said = ["starting", 0.0]  # the phase that the job file holds, and when this function last wrote it (the first new text goes at once)
     key = (project_id, job_id)
     stop = __import__("threading").Event()
     _STOPS[key] = stop
@@ -3200,8 +3253,12 @@ def _open_job(project_id: str, kind: str, work) -> Tuple[JobState, Any]:
     def progress(frac: float, phase: str) -> None:
         if stop.is_set():
             raise JobCancelled()
-        if frac - last[0] >= 0.01 or frac >= 0.99:
-            last[0] = frac
+        # A new sentence is written too, at most twice a second: a step that waits ("Waiting for the full-quality copy:
+        # 40 %") moves no fraction, and the person must still see it.
+        new_text = phase != said[0] and time.time() - said[1] >= 0.5
+        if frac - last[0] >= 0.01 or frac >= 0.99 or new_text:
+            last[0] = max(last[0], frac)
+            said[0], said[1] = phase, time.time()
             _write_job(project_id, job_id, kind=kind, status="working", progress=round(frac, 3), phase=phase,
                        started_at=started, at=time.time())
 
@@ -3337,10 +3394,10 @@ def start_render(project_id: str, formats: List[Literal["video", "9:16", "audio"
     argument. "master": the export shows the master's picture in place of each camera that cannot be read, and
     checks.covers_skipped is the count of camera changes that it left out: say that count to the person."""
     proj = load(project_id)
-    if not os.path.exists(_abs(proj["master"])):
+    if not os.path.exists(_abs(proj["master"])) and _master_step(proj) is None:
         raise StudioError("the video is still being prepared: wait for the import to finish")
     _camera_gate(proj, missing_cameras)  # a camera that cannot be read is refused here, before the job starts
-    _burn_plan(project_id, proj, subtitles)  # a burn that this Mac cannot make is refused here, before the job starts
+    _burn_plan(project_id, proj, subtitles)  # a burn that this computer cannot make is refused here, before the job starts
     text_count = sum(1 for o in proj["ops"] if o["op"] in se.effects.BURNED_KINDS)
     if text_count:
         _texts_ready(text_count)  # the same for the texts on the picture
@@ -3661,7 +3718,7 @@ def import_video(source: str, name: Optional[str] = None, session: Optional[str]
     def work(job_id, progress):
         try:
             result = importer.run(pid, source, path_of=lambda p, *rest: _path(p, *rest), load=load, update=update, progress=progress,
-                                  check=_import_check)
+                                  check=_import_check, fillers=_import_fillers)
         except Exception as exc:
             def failed(p):
                 for s in p["pipeline"]:
@@ -3718,7 +3775,7 @@ def import_cameras(sources: List[str], people: List[str], name: Optional[str] = 
     def work(job_id, progress):
         try:
             result = importer.run_cameras(pid, list(sources), path_of=lambda p, *rest: _path(p, *rest), load=load, update=update,
-                                          progress=progress, speakers_of=speakers_of, check=_import_check)
+                                          progress=progress, speakers_of=speakers_of, check=_import_check, fillers=_import_fillers)
         except Exception as exc:
             def failed(p):
                 for s in p["pipeline"]:
@@ -3739,20 +3796,20 @@ def import_cameras(sources: List[str], people: List[str], name: Optional[str] = 
 def _words_from_person(proj) -> bool:
     """True when the words of a project came from the person and not from this server's transcriber: the project has
     a transcript and names no maker of it (create_project with a transcript file), or it names another maker. The
-    names of this server's transcriber start with the first part of transcribe.ENGINE ("whisper-"). Such words are
+    names of this server's transcribers are transcribe.is_ours (the local "whisper-..." or a service of ENGINES). Such words are
     never outdated, and transcribe_again replaces them only after a clear yes."""
     import transcribe
     if "transcript" not in proj or not proj["transcript"]:
         return False  # no words yet: nothing came from the person
     if "transcript_engine" not in proj or proj["transcript_engine"] is None:
         return True   # words with no maker named: the person gave the file
-    return not str(proj["transcript_engine"]).startswith(transcribe.ENGINE.split("-")[0] + "-")
+    return not transcribe.is_ours(proj["transcript_engine"])
 
 
 @tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False),
       structured_output=True)
 def transcribe_again(project_id: str, replace_given: bool = False) -> JobState:
-    """Find the words and speakers of a project again with the current transcriber, on this Mac. Edits stay (they are
+    """Find the words and speakers of a project again with the current transcriber (list_services). Edits stay (they are
     times, also a proposed cut); speaker names stay when the number of speakers is the same. Each word that fix_words
     corrected keeps its fix: the fix follows the word to its new index, when the new word starts within 0.5 s of the
     old one. A fix with no such word is removed, and the job's result names it in "fixes_lost" (tell the person, and
@@ -3767,18 +3824,19 @@ def transcribe_again(project_id: str, replace_given: bool = False) -> JobState:
     if of is not None:
         raise StudioError(f"{project_id} is a clip of {of['of']} and has its words: call transcribe_again on {of['of']}, and each of its clips gets the new words")
     if _words_from_person(proj) and not replace_given:
-        raise StudioError(f"the words of {proj['name']} came from the person and are kept: this Mac's transcriber did not make them. "
+        raise StudioError(f"the words of {proj['name']} came from the person and are kept: the studio's transcriber did not make them. "
                           f"Ask the person, and call transcribe_again with replace_given=True only after a clear yes to new words")
-    master = _proj_abs(project_id, proj["master"])
+    sound = _audio_of(proj)  # the episode sound of a talk on cameras, else the master
 
     def work(job_id, progress):
-        kit.wait_ready(lambda f, part: progress(0.0, f"Getting Video Studio ready on this Mac: {part}"))
+        kit.wait_ready(lambda f, part: progress(0.0, f"Getting Video Studio ready on your computer: {part}"))
         out, turns = _path(project_id, "transcript.json"), _path(project_id, "turns.json")
-        got = transcribe.run(master, out + ".new", turns, [], lambda f: progress(f, "Transcribing words and speakers"))
+        got = transcribe.run(sound, out + ".new", turns, [], lambda f: progress(f, "Transcribing words and speakers"))
         os.replace(out + ".new", out)
+        engine = got.get("engine", transcribe.ENGINE)
         def apply(p):
             old = p.get("speakers") or {}
-            p["transcript"], p["transcript_engine"] = out, transcribe.ENGINE
+            p["transcript"], p["transcript_engine"] = out, engine
             words = _heard_words(p)
             lost = _follow_word_fixes(p, words)
             _forget_cut_words(p)  # the indices of a new transcript name other words
@@ -3792,16 +3850,20 @@ def transcribe_again(project_id: str, replace_given: bool = False) -> JobState:
 
         def follow(p):
             # A clip has the words of its parent: the same file and the same maker, and its word fixes follow their words.
-            p["transcript"], p["transcript_engine"] = out, transcribe.ENGINE
+            p["transcript"], p["transcript_engine"] = out, engine
             _forget_cut_words(p)
             return _follow_word_fixes(p, _heard_words(p))
         for c in _clips(project_id):
             lost = lost + update(c["id"], follow)
-        # The check of the new words, as the import runs it. A failure of the check does not fail the new words.
-        try:
-            check = _import_check(project_id, lambda f: progress(0.99, "Hearing the words again"))
-        except Exception as exc:
-            check = f"no check of the words: {se.redact(str(exc))[:160]}"
+        # The check of the new words, as the import runs it. A failure of the check does not fail the new words. A
+        # service marks its own doubtful words, so its words get no local check (importer._transcribe_and_look).
+        if engine != transcribe.ENGINE:
+            check = "the service marks its own doubtful words"
+        else:
+            try:
+                check = _import_check(project_id, lambda f: progress(0.99, "Hearing the words again"))
+            except Exception as exc:
+                check = f"no check of the words: {se.redact(str(exc))[:160]}"
         return {**got, "fixes_lost": lost, "check": check}
 
     return _start_job(project_id, "transcribe", work)
@@ -4011,7 +4073,10 @@ def _frame_jpeg(proj, t: float, edited: bool, max_side: int, overlay_work: Optio
     from fractions import Fraction
     master = _abs(proj["master"])
     if not os.path.exists(master):
-        raise StudioError("the video is still being prepared: wait for the import to finish, then ask for the picture again")
+        st = _master_step(proj)
+        how = f" ({round(float(st.get('progress') or 0) * 100)} % done)" if st else ""
+        raise StudioError(f"the full-quality picture is still being made{how}: the words and the plan are ready, so cut by the words now, "
+                          f"and ask for the picture again when it is done")
     info = se.probe(master)
     pic = _picture_plan(proj, info["w"], info["h"]) if edited else None
     if edited:
@@ -4188,6 +4253,8 @@ def get_filmstrip(project_id: str, start_ms: int, end_ms: int, count: int = 6, t
     start, end, said = _in_video(proj, start, end)
     ws, cuts = words_of(proj), _caption_cuts(proj)
     names = _speaker_names(proj, ws)
+    if not os.path.exists(_abs(proj["master"])):
+        _frame_jpeg(proj, start, edited, 64, None)  # refuses with the progress of the full-quality copy
     fps = se.probe(_abs(proj["master"]))["fps"]
     step = (end - start) / count
     pictures, lines = [], []
@@ -4430,7 +4497,7 @@ EDITOR_HTML = os.path.join(os.path.dirname(HERE), "ui", "dist", "editor.html")
 class EditorOpen(BaseModel):
     project_id: str
     name: str
-    web_url: str = Field("", description="the same editor in any browser on this Mac, for hosts that do not draw MCP Apps")
+    web_url: str = Field("", description="the same editor in any browser on this computer, for hosts that do not draw MCP Apps")
 
 
 def _pick_port(preferred: int) -> int:
@@ -4582,6 +4649,46 @@ def _web_app(token: str):
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"})
 
+    async def connect_page(request):
+        # The page where the person pastes a key (connect_service opens it). The key goes from this page to this computer's
+        # server only, and from there to the service's own check and to the Keychain: never into a chat or a file.
+        if request.query_params.get("token") != token:
+            return PlainTextResponse("This link is not valid for the running Video Studio. Ask for a new one.", status_code=403)
+        sid = request.query_params.get("service", "deepgram")
+        if sid not in services.SERVICES:
+            return PlainTextResponse("no such service", status_code=404)
+        return HTMLResponse(_connect_html(services.SERVICES[sid]),
+                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+    async def connect_save(request):
+        from starlette.concurrency import run_in_threadpool
+        from starlette.responses import JSONResponse
+        if request.headers.get("authorization") != f"Bearer {token}":
+            return PlainTextResponse("refused", status_code=403)
+        sid = request.path_params["service"]
+        if sid not in services.SERVICES:
+            return JSONResponse({"ok": False, "say": "No such service."}, status_code=404)
+        try:
+            body = await request.json()
+            key = str(body.get("key", ""))
+            session = re.sub(r"[^a-f0-9]", "", str(body.get("session", "")))[:32]
+        except Exception:
+            return JSONResponse({"ok": False, "say": "The page sent no key."}, status_code=400)
+        try:
+            await run_in_threadpool(services.save, sid, key)
+        except services.ServiceError as e:
+            return JSONResponse({"ok": False, "say": str(e)})
+        if session:
+            os.makedirs(_connect_dir(), exist_ok=True)
+            with open(os.path.join(_connect_dir(), session), "w") as f:
+                f.write(sid)
+        name = services.SERVICES[sid].name
+        now = services.transcriber()
+        say = f"Connected. {name} now transcribes your videos." if now == sid else f"Connected. {services.SERVICES[now].name if now != 'local' else 'Your computer'} still transcribes, because you chose it."
+        return JSONResponse({"ok": True, "say": say})
+
+    app.router.routes.append(Route("/connect", connect_page))
+    app.router.routes.append(Route("/connect/{service}", connect_save, methods=["POST"]))
     app.router.routes.append(Route("/events", events))
     app.router.routes.append(Route("/editor", editor))
     app.router.routes.append(Route("/media/{project_id}/preview", media))
@@ -4602,6 +4709,42 @@ def _web_app(token: str):
         await app(scope, receive, send)
 
     return guard
+
+
+def _connect_html(s: "services.Service") -> str:
+    """The connect page of one service: where to make a key, a field for it, and the answer of the check."""
+    import html
+    others = " ".join(f'<a href="#" data-other="{o.id}">{html.escape(o.name)}</a>' for o in services.SERVICES.values() if o.id != s.id)
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect {html.escape(s.name)} · Video Studio</title>
+<style>
+:root{{color-scheme:light dark;--fg:#16161a;--muted:#6b6b76;--line:#e3e3e8;--bg:#fafafa;--card:#fff;--accent:#3b5bfd;--ok:#14804a;--bad:#c8312b}}
+@media (prefers-color-scheme:dark){{:root{{--fg:#ececf1;--muted:#9a9aa6;--line:#2c2c33;--bg:#111114;--card:#1a1a1f;--accent:#7b93ff;--ok:#4cc38a;--bad:#ff6b63}}}}
+*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}}
+main{{width:min(440px,92vw);background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px}}
+h1{{font-size:20px;margin:0 0 4px}}p{{margin:0 0 16px;color:var(--muted)}}ol{{padding-left:20px;margin:0 0 18px}}li{{margin:6px 0}}
+a{{color:var(--accent)}}input{{width:100%;font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:transparent;color:var(--fg)}}
+input:focus{{outline:2px solid var(--accent);outline-offset:1px}}button{{margin-top:12px;width:100%;font:inherit;font-weight:600;padding:10px;border:0;border-radius:9px;background:var(--accent);color:#fff;cursor:pointer}}
+button:disabled{{opacity:.6;cursor:default}}#said{{min-height:24px;margin-top:12px}}.ok{{color:var(--ok)}}.bad{{color:var(--bad)}}small{{display:block;margin-top:18px;color:var(--muted)}}
+</style></head><body><main>
+<h1>Connect {html.escape(s.name)}</h1>
+<p>{html.escape(s.does)}</p>
+<ol><li><a href="{html.escape(s.key_page)}" target="_blank" rel="noopener">Open {html.escape(s.name)}</a>, sign in, and make an API key.</li>
+<li>Paste the key here and press Connect.</li></ol>
+<form id="f"><input id="k" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the {html.escape(s.name)} API key" aria-label="{html.escape(s.name)} API key" required>
+<button id="b" type="submit">Connect</button></form>
+<div id="said" role="status" aria-live="polite"></div>
+<small>Video Studio checks the key with {html.escape(s.name)}, then keeps it in your Mac's Keychain (item "Video Studio"). It is not saved in a file and not sent to the chat. Another service: {others}</small>
+</main><script>
+const q=new URLSearchParams(location.search);const token=q.get("token");const session=q.get("session")||"";
+history.replaceState(null,"",location.pathname+"?service={s.id}&session="+session);
+document.querySelectorAll("[data-other]").forEach(a=>a.onclick=e=>{{e.preventDefault();location.href="/connect?service="+a.dataset.other+"&session="+session+"&token="+token}});
+const said=document.getElementById("said"),b=document.getElementById("b"),k=document.getElementById("k");
+document.getElementById("f").onsubmit=async e=>{{e.preventDefault();b.disabled=true;said.className="";said.textContent="Checking the key with {html.escape(s.name)}…";
+try{{const r=await fetch("/connect/{s.id}",{{method:"POST",headers:{{"authorization":"Bearer "+token,"content-type":"application/json"}},body:JSON.stringify({{key:k.value,session}})}});
+const j=await r.json();said.className=j.ok?"ok":"bad";said.textContent=j.ok?j.say+" You can close this tab.":j.say;if(j.ok){{k.value="";k.disabled=true;b.textContent="Connected"}}else b.disabled=false}}
+catch(err){{said.className="bad";said.textContent="Video Studio did not answer. Is it still running?";b.disabled=false}}}};
+</script></body></html>"""
 
 
 def secrets_token() -> str:
@@ -4637,7 +4780,7 @@ def _start_web_sidecar() -> None:
 
 class StudioOpen(BaseModel):
     projects: int
-    web_url: str = Field("", description="the studio in any browser on this Mac, for hosts that do not draw MCP Apps")
+    web_url: str = Field("", description="the studio in any browser on this computer, for hosts that do not draw MCP Apps")
 
 
 @apps.tool(resource_uri=EDITOR_URI, annotations=READ, structured_output=True)
@@ -4658,7 +4801,7 @@ def studio_info() -> Dict[str, Any]:
 def open_editor(project_id: str) -> EditorOpen:
     """Open the video editor on a project: player with instant preview, the script (select words, press Delete
     to cut), the camera timeline, the edit list with undo, and export. Hosts with MCP Apps draw it here; in any other
-    host, give the person web_url, which opens the same editor in a browser on this Mac."""
+    host, give the person web_url, which opens the same editor in a browser on this computer."""
     proj = load(project_id)
     return EditorOpen(project_id=project_id, name=proj["name"], web_url=web_url(project_id))
 
@@ -4691,7 +4834,7 @@ def editor_state(project_id: str) -> Dict[str, Any]:
         lo, hi = _range(proj)
         sentences = [[max(first, has[0]), min(last, has[-1])] for first, last in sentences if has and last >= has[0] and first <= has[-1]]
         shots = [[max(a, lo), min(b, hi), camera] for a, b, camera in shots if a < hi and b > lo]
-    dur = se.probe(_abs(proj["master"]))["duration"] if os.path.exists(_abs(proj["master"])) else 0.0
+    dur = se.probe(_abs(proj["master"]))["duration"] if os.path.exists(_abs(proj["master"])) else float((proj.get("shape") or {}).get("duration") or 0.0)
     jobs_dir = _path(project_id, "jobs")
     jobs = sorted(os.listdir(jobs_dir)) if os.path.isdir(jobs_dir) else []
     return {"project": {"id": proj["id"], "name": proj["name"], "duration": round(dur, 3),
@@ -4719,7 +4862,7 @@ def editor_state(project_id: str) -> Dict[str, Any]:
             # when the transcript has none), second (what the second transcriber heard, null before a check),
             # proposal ({first, last, text} or null)}. The script marks them, and Check words walks them.
             "doubtful": _doubtful_view(proj, ws),
-            "media_url": _media_url(project_id), "peaks": _peaks(proj) if os.path.exists(_abs(proj["master"])) else None,
+            "media_url": _media_url(project_id), "peaks": _peaks(proj) if (proj.get("audio_media") or os.path.exists(_abs(proj["master"]))) else None,
             # The name of each speaker that has one, {speaker id as text: name}, from the one rule that each tool uses
             # (_speaker_names): the page shows these names, and a speaker that is not here has none.
             "speaker_names": {str(k): v for k, v in sorted(_speaker_names(proj, ws).items())},
@@ -4760,7 +4903,7 @@ def _web_base() -> Dict[str, Any]:
     link = web_url("x")
     if not link:
         return {}
-    return {"origin": link.split("/editor?")[0], "token": link.split("token=")[1]}
+    return {"origin": link.split("/editor?")[0], "token": link.split("token=")[1], "where": _where()}
 
 
 PEAKS_PER_SEC = 20
@@ -4917,30 +5060,37 @@ def _next_step(project_id: Optional[str]) -> NextStep:
     ready = kit.setup()
     if ready.status != "ready":
         why = f" It stopped: {ready.error}" if ready.status == "failed" else ""
-        return NextStep(step="setting_up", say=f"Getting Video Studio ready on this Mac, first time only: {ready.step} {round(ready.progress * 100)}%.{why} You can add a video now; it starts when this is done.",
+        return NextStep(step="setting_up", say=f"Getting Video Studio ready on your computer, first time only: {ready.step} {round(ready.progress * 100)}%.{why} You can add a video now; it starts when this is done.",
                         detail={"progress": ready.progress, "parts": [p.model_dump() for p in ready.parts]})
     rows = list_projects()
     if project_id is None:
+        # A Mac with no service transcribes with the local Whisper, about 300 times slower than Deepgram (proof/speed.json).
+        # The agent offers connect_service once, before the first video.
+        slow = services.transcriber() == "local"
+        offer = {"transcriber": "local", "offer": "connect_service"} if slow else {}
+        tip = (" Tip: connect Deepgram first (connect_service), and the words of a video arrive in seconds instead of "
+               "many minutes." if slow else "")
         if not rows:
-            return NextStep(step="add_videos", say="Which video should we work on? You can upload it, drop it, or paste a link.")
+            return NextStep(step="add_videos", say="Which video should we work on? You can upload it, drop it, or paste a link." + tip,
+                            detail=offer)
         working = [r for r in rows if r.status == "working"]
         if working:
             r = working[0]
             return NextStep(step="wait_for_import", project_id=r.id, say=f"{r.name} is being prepared: {r.step}.")
-        return NextStep(step="add_videos", say="Open one of your videos, or add a new one.",
-                        detail={"projects": [{"id": r.id, "name": r.name, "status": r.status} for r in rows[:12]]})
+        return NextStep(step="add_videos", say="Open one of your videos, or add a new one." + tip,
+                        detail={"projects": [{"id": r.id, "name": r.name, "status": r.status} for r in rows[:12]], **offer})
     proj = load(project_id)
     pipe = proj.get("pipeline") or []
     failed = next((s for s in pipe if s["status"] == "failed"), None)
     if failed:
         return NextStep(step="fix_import", project_id=project_id, say=f"Importing {proj['name']} stopped: {failed['detail']}")
-    active = next((s for s in pipe if s["status"] in ("working", "pending")), None)
+    active = next((s for s in pipe if s["status"] in ("working", "pending") and not s.get("background")), None)
     if active:
         return NextStep(step="wait_for_import", project_id=project_id, say=f"{proj['name']}: {active['label'].lower()}…",
                         detail={"progress": active["progress"]})
     import transcribe
     # Words that the person gave are never outdated (_words_from_person). Words of an older transcriber of this server are.
-    if proj.get("transcript") and not _words_from_person(proj) and proj["transcript_engine"] != transcribe.ENGINE and not proj.get("master_edl"):
+    if proj.get("transcript") and not _words_from_person(proj) and transcribe.outdated(proj["transcript_engine"]) and not proj.get("master_edl"):
         return NextStep(step="edit", project_id=project_id, say=f"{proj['name']} has words from an older transcriber. Call transcribe_again first: the edits stay.",
                         detail={"transcript_outdated": True})
     if _naming(proj) == "unnamed":
@@ -5080,6 +5230,178 @@ async def add_videos(ctx: Context, purpose: str = "", session: Optional[str] = N
                        say="Thanks, the video is arriving." if _session_rows(sid) else "No video arrived in 15 minutes.")
 
 
+# ------------------------------------------------------------------ services (services.py owns the keys and the choice)
+
+class ServiceConnect(BaseModel):
+    service: str
+    connected: bool
+    session: str
+    connect_url: str = Field("", description="the page where the person pastes the key, on your computer")
+    say: str = ""
+    services: services.ServicesState
+
+
+def _connect_dir() -> str:
+    return os.path.join(ROOT, "connect")
+
+
+def _connect_url(service: str, session: str) -> str:
+    link = web_url("")
+    if not link:
+        return ""
+    base, token = link.split("/editor?")[0], link.split("token=")[1]
+    return f"{base}/connect?service={service}&session={session}&token={token}"
+
+
+def _connected_in(session: str) -> bool:
+    """True when the connect page saved a key for this session (the page's process writes the mark)."""
+    return os.path.exists(os.path.join(_connect_dir(), session))
+
+
+def _where() -> str:
+    """The machine that runs the studio, for the person: "your computer", or its computer name when a launcher on another
+    machine started it over ssh (VIDEO_STUDIO_REMOTE, or ssh's own SSH_CONNECTION: a launcher of an older release does
+    not set VIDEO_STUDIO_REMOTE). The person's screen is then on the other machine."""
+    if os.environ.get("VIDEO_STUDIO_REMOTE") != "1" and not os.environ.get("SSH_CONNECTION"):
+        return "your computer"
+    try:
+        got = subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        got = ""
+    return got or os.uname().nodename.split(".")[0]
+
+
+def _services_state(say: str = "") -> services.ServicesState:
+    st = services.state(say)
+    st.local_ready = os.path.exists(os.path.join(kit.WHISPER, "model.bin"))
+    st.where = _where()
+    return st
+
+
+class ServiceCheck(BaseModel):
+    service: str
+    ok: bool
+    say: str
+    ms: int = Field(0, description="how long the service took to answer")
+
+
+@tool(annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=True), structured_output=True)
+def check_service(service: services.ServiceId) -> ServiceCheck:
+    """Check that the key of a service works now: one small call to the service with the stored key. The answer says
+    if it works, how long the service took, or why it refused (a wrong key, no network, no credit). No answer holds
+    the key."""
+    name = services.SERVICES[service].name
+    k = services.key(service)
+    if not k:
+        return ServiceCheck(service=service, ok=False, say=f"{name} is not connected.")
+    t0 = time.time()
+    try:
+        services.check(service, k)
+    except services.ServiceError as e:
+        return ServiceCheck(service=service, ok=False, say=str(e), ms=int((time.time() - t0) * 1000))
+    ms = int((time.time() - t0) * 1000)
+    extra = ""
+    if service == "elevenlabs":
+        try:
+            import cleanup
+            extra = f" {cleanup.credits_left(k):,} credits left this period (cleaning costs {cleanup.CREDITS_PER_MINUTE:,} for each minute of each mic)."
+        except Exception:
+            extra = ""
+    return ServiceCheck(service=service, ok=True, say=f"{name} works: it answered in {ms / 1000:.1f} s.{extra}", ms=ms)
+
+
+@tool(annotations=READ, structured_output=True)
+def list_services() -> services.ServicesState:
+    """The outside services that make Video Studio fast, and which one transcribes now. transcriber is the engine of
+    the next import: a connected service (Deepgram transcribes a 2-minute clip in about 2 s), else "local", the
+    Whisper on the person's computer, the backup (about 10 minutes for 2 minutes of talk on a busy M1 Pro). Each service row says if it is
+    connected and where its key is: "environment" (its variable, such as DEEPGRAM_API_KEY), "keychain" (the macOS
+    Keychain, item "Video Studio"), or "none". No result holds a key. When transcriber is "local", offer
+    connect_service to the person once, with the reason: the words arrive in seconds. key_in "command" is the key
+    command of the machine's config (the person's own store of keys). local_ready says if the local Whisper is here."""
+    return _services_state()
+
+
+@tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True),
+      structured_output=True)
+async def connect_service(ctx: Context, service: services.ServiceId = "deepgram", session: Optional[str] = None) -> ServiceConnect | InputRequiredResult:
+    """Connect a service with its key, so that Video Studio uses it. The key never passes through the chat: where the
+    host can open a link (URL elicitation), a page of the studio opens. It shows where to make a key, the person pastes
+    it, Video Studio checks it with the service and keeps it in the macOS Keychain. Else the result gives connect_url
+    and a sentence to say. Never ask the person to paste a key into the chat. Pass session to check again on the same
+    request. A key in the environment variable of the service (list_services shows it) needs no connect."""
+    import secrets as _secrets
+    name = services.SERVICES[service].name
+    caps = ctx.client_capabilities
+    elic = caps.elicitation if caps is not None else None
+    url_ok = elic is not None and elic.url is not None
+    sid = session
+    if sid is None and ctx.request_state:
+        sid = json.loads(ctx.request_state).get("session")
+    sid = sid or _secrets.token_hex(6)
+    page = _connect_url(service, sid)
+
+    def answer(say: str) -> ServiceConnect:
+        st = services.state()
+        row = next(r for r in st.services if r.id == service)
+        return ServiceConnect(service=service, connected=row.connected, session=sid, connect_url=page, say=say, services=st)
+
+    if not page:
+        return answer(f"The studio's key page is not running. Set {services.SERVICES[service].env} in the environment of Video Studio instead.")
+    message = f"Connect {name}: make a key on {name}'s page, paste it here, and press Connect. It stays in your Mac's Keychain."
+    if not url_ok:
+        return answer(f"Open this page to connect {name}, then tell me when it says Connected: {page}")
+    if ctx.protocol_version is not None and is_version_at_least(ctx.protocol_version, "2026-07-28"):
+        if ctx.input_responses is None:
+            ask = ElicitRequest(params=ElicitRequestURLParams(message=message, url=page, elicitation_id=sid))
+            return InputRequiredResult(input_requests={"key": ask}, request_state=json.dumps({"session": sid}))
+        return answer(f"{name} is connected. The next video is transcribed by {name}." if _connected_in(sid) else f"{name} is not connected yet.")
+    result = await ctx.elicit_url(message=message, url=page, elicitation_id=sid)
+    if result.action != "accept":
+        return answer(f"{name} was not connected.")
+    for _ in range(300):
+        if _connected_in(sid):
+            break
+        await anyio.sleep(2)
+    await ctx.session.send_elicit_complete(sid)
+    return answer(f"{name} is connected. The next video is transcribed by {name}." if _connected_in(sid) else f"{name} is not connected yet: no key arrived in 10 minutes.")
+
+
+@tool(annotations=UNDO, structured_output=True)
+def forget_service(service: services.ServiceId) -> services.ServicesState:
+    """Delete the key of a service from the macOS Keychain, after the person asks for it. Video Studio then uses the
+    next connected service, else the local Whisper. A key in an environment variable stays: say so."""
+    gone = services.forget(service)
+    name = services.SERVICES[service].name
+    st = _services_state()
+    row = next(r for r in st.services if r.id == service)
+    if row.key_in == "environment":
+        st.say = f"{name}'s key is in the environment variable {row.env}, and Video Studio does not change it."
+    elif row.key_in == "command":
+        st.say = f"{name}'s key comes from the key command of this machine's settings, and Video Studio does not change it."
+    else:
+        st.say = f"{name}'s key is deleted from the Keychain." if gone else f"{name} had no key in the Keychain."
+    return st
+
+
+@tool(annotations=ADD, structured_output=True)
+def choose_cleanup(choice: services.CleanerChoice) -> services.ServicesState:
+    """Choose who cleans the mics of a talk on several cameras (noise and room sound out of each mic): "auto" (the
+    default: a connected service, ElevenLabs, else the person's computer when it can), "elevenlabs", "local" (the
+    person's computer only, when DeepFilterNet is installed there), or "off" (the mics are mixed as recorded)."""
+    services.set_cleaner_choice(choice)
+    return _services_state()
+
+
+@tool(annotations=ADD, structured_output=True)
+def choose_transcriber(choice: services.Choice) -> services.ServicesState:
+    """Choose the transcriber of the next imports: "auto" (the default: the first connected service, Deepgram first,
+    else the person's computer), a service id, or "local" (the person's computer only, as a backup: nothing leaves it, and it is slow). A chosen service with
+    no key falls back to auto. Words that a project has stay until transcribe_again."""
+    services.set_choice(choice)
+    return _services_state()
+
+
 class SetupDone(BaseModel):
     project_id: str
     speakers: Dict[str, str] = {}
@@ -5171,7 +5493,7 @@ def build_server() -> MCPServer:
     apps.add_html_resource(EDITOR_URI, open(EDITOR_HTML, encoding="utf-8").read(), name="Video Studio",
                            csp=ResourceCsp(connect_domains=[f"http://127.0.0.1:{port}"], resource_domains=[f"http://127.0.0.1:{port}"]),
                            prefers_border=False)
-    server = MCPServer("video-studio", instructions=__doc__, version="0.19.0",
+    server = MCPServer("video-studio", instructions=__doc__, version="0.24.0",
                        cache_hints={"tools/list": CacheHint(ttl_ms=3_600_000, scope="public")},
                        extensions=[apps, Skills(SKILLS_ROOT)])
     for kind, fn, kw in _DEFERRED:

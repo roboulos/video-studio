@@ -43,6 +43,7 @@ import functools
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1199,7 +1200,7 @@ def has_videotoolbox() -> bool:
 
 
 def h264(bitrate: str) -> List[str]:
-    """The H.264 encoder for this Mac at a bitrate: the hardware one when ffmpeg has it, else libx264."""
+    """The H.264 encoder for this computer at a bitrate: the hardware one when ffmpeg has it, else libx264."""
     if has_videotoolbox():
         return ["-c:v", "h264_videotoolbox", "-b:v", bitrate]
     return ["-c:v", "libx264", "-preset", "veryfast", "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate]
@@ -1290,6 +1291,32 @@ class Stopped(RuntimeError):
 def _check_stopped(path: str) -> None:
     if any(path.startswith(w) for w in STOPPED):
         raise Stopped(f"the render of {os.path.basename(path)} was stopped")
+
+
+def window_errors(path: str, windows: Sequence[Tuple[float, float]]) -> List[str]:
+    """The decode errors of a file in each window (start, end) in seconds, as ffmpeg names them. An input seek starts at
+    the keyframe before the start, so a window decodes from a frame that stands alone, as a player does after a seek."""
+    errors: List[str] = []
+    for a, b in windows:
+        r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{a:.3f}", "-i", path, "-t", f"{max(0.04, b - a):.3f}", "-f", "null", "-"],
+                           capture_output=True, text=True)
+        said = r.stderr.strip()
+        if r.returncode != 0 or said:
+            errors += [f"{a:.1f}-{b:.1f} s: {line}" for line in (said.splitlines() or [f"exit {r.returncode}"])[:3]]
+    return errors
+
+
+def join_windows(joins: Sequence[float], end: float, pad: float = 1.0) -> List[Tuple[float, float]]:
+    """The windows that the check of an export decodes: pad seconds on each side of each join, and the last pad seconds
+    of the file, merged where they touch, inside [0, end]."""
+    spans = sorted([(max(0.0, j - pad), min(end, j + pad)) for j in joins] + [(max(0.0, end - pad), end)])
+    merged: List[Tuple[float, float]] = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return [(round(a, 3), round(b, 3)) for a, b in merged]
 
 
 def _encode_piece(media: str, start: float, frames: int, vf: str, info: dict, out: str, level: str,
@@ -1397,7 +1424,7 @@ def _runs(s: Fraction, e: Fraction, spans: List[Tuple[Fraction, Fraction]]) -> L
 
 
 def render(tl: otio.schema.Timeline, out_path: str, work: Optional[str] = None, log=print, parallel: int = 4,
-           progress=None, burn: Optional[captions.Burn] = None) -> dict:
+           progress=None, burn: Optional[captions.Burn] = None, mp3_path: Optional[str] = None) -> dict:
     """progress(fraction, phase), when given, hears each step: pieces, audio, join.
     burn: captions and texts to draw into the frames (an ASS text with its times on the output). None burns nothing,
     and base runs are then copied as before. With a burn, a piece is encoded one time: the picture filter first when
@@ -1480,7 +1507,14 @@ def render(tl: otio.schema.Timeline, out_path: str, work: Optional[str] = None, 
                               fade_out=effects.FADE_SEC if o.exit == "fade" else 0.0))
         return found
 
+    joins: List[float] = []  # the output time of each place where one part of the concat list meets the next
+
+    def joined() -> None:
+        if out_frames[0] > 0:
+            joins.append(float(Fraction(out_frames[0]) / fps))
+
     def enc(media, s, frames, vf, burn_it, laid=()):
+        joined()
         p = os.path.join(work, f"p{stats['pieces']:04d}.mp4")
         stats["pieces"] += 1
         # The time of the piece on the output, for the burn. None: this piece takes no burn.
@@ -1502,6 +1536,7 @@ def render(tl: otio.schema.Timeline, out_path: str, work: Optional[str] = None, 
         tail = int(round((float(e) - k1) * fps))
         if head > 0:
             enc(base, float(s), head, "null", False)
+        joined()
         lines.extend([f"file '{base_v}'", f"inpoint {k0:.6f}", f"outpoint {k1:.6f}"])
         stats["copied_sec"] += k1 - k0
         out_frames[0] += int(round((k1 - k0) * fps))
@@ -1563,18 +1598,25 @@ def render(tl: otio.schema.Timeline, out_path: str, work: Optional[str] = None, 
 
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=parallel) as pool:
-        def piece(m, s, n, vf, p, at, laid):
+        def made(m, s, n, vf, p, at, laid) -> List[str]:
+            """Encode one piece, then decode it whole: its own check runs here, beside the pieces that still encode."""
             if at is None:  # this piece takes no burn
-                return pool.submit(_encode_piece, m, s, n, vf, info, p, level, None, None, laid)
-            return pool.submit(_encode_piece, m, s, n, vf, info, p, level, _burn_vf(at), work, laid)
+                _encode_piece(m, s, n, vf, info, p, level, None, None, laid)
+            else:
+                _encode_piece(m, s, n, vf, info, p, level, _burn_vf(at), work, laid)
+            return [f"{os.path.basename(p)}: {e}" for e in window_errors(p, [(0.0, n / float(fps) + 1.0)])]
+
+        def piece(m, s, n, vf, p, at, laid):
+            return pool.submit(made, m, s, n, vf, p, at, laid)
         futures = [piece(*job) for job in jobs]
+        piece_errors: List[str] = []
         try:
             for i, fut in enumerate(futures):
-                fut.result()
+                piece_errors += fut.result()
                 if (i + 1) % 10 == 0:
                     log(f"encoded {i + 1}/{len(jobs)} pieces")
                 if progress:
-                    progress(0.05 + 0.75 * (i + 1) / max(1, len(jobs)), f"Encoding the edited moments: {i + 1} of {len(jobs)}")
+                    progress(0.05 + 0.55 * (i + 1) / max(1, len(jobs)), f"Encoding the edited moments: {i + 1} of {len(jobs)}")
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)  # a stop or a fault: the pieces that wait do not start
             raise
@@ -1594,7 +1636,7 @@ def render(tl: otio.schema.Timeline, out_path: str, work: Optional[str] = None, 
         return pcm_cache[media]
 
     if progress:
-        progress(0.82, "Mixing the sound")
+        progress(0.62, "Reading the sound")
     xf = int(0.010 * SR)
     ramp = int(0.030 * SR)
     # The video is the master of time: each part of the sound has the length of the frames of its part of the video,
@@ -1634,16 +1676,47 @@ def render(tl: otio.schema.Timeline, out_path: str, work: Optional[str] = None, 
             seg[:n] = tail[:n] * (1 - w) + seg[:n] * w  # the same samples on each side (two parts that touch) stay as they are
     out_pcm = np.vstack(pieces) if pieces else np.zeros((0, 2), np.float32)
     audio = os.path.join(work, "audio.m4a")
-    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-",
-                    "-c:a", "aac", "-b:a", "192k", audio], input=out_pcm.astype(np.float32).tobytes(), check=True)
+    if progress:
+        progress(0.75, "Encoding the sound" + (" and the MP3" if mp3_path else ""))
+    # The AAC of the video and the MP3 (when asked) come from the same mixed samples, at the same time: the MP3 of an
+    # episode took 12 s more when it was made after the video, from the video's sound. The AAC is ffmpeg's own encoder:
+    # AudioToolbox (aac_at) took half the time but pads the end by up to one AAC frame (17.3 ms of drift on a 5-minute
+    # export against 0.3 ms), and the check of an export holds picture and sound to 40 ms. Its "fast" coder took 12.4 s
+    # for the sound of an episode against 30.0 s for the default, with the same sample count.
+    raw = out_pcm.astype(np.float32).tobytes()
+    pcm_in = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-"]
+    encodes = [pcm_in + ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "192k", audio]]
+    if mp3_path:
+        encodes.append(pcm_in + ["-c:a", "libmp3lame", "-b:a", "192k", mp3_path + ".part.mp3"])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for fut in [pool.submit(subprocess.run, cmd, input=raw, check=True) for cmd in encodes]:
+            fut.result()
+    if mp3_path:
+        os.replace(mp3_path + ".part.mp3", mp3_path)
+        stats["mp3"] = mp3_path
 
     if progress:
-        progress(0.92, "Joining the pieces and checking the result")
+        progress(0.86, "Joining the pieces")
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", listing,
                     "-i", audio, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", out_path], check=True)
     stats["audio_sec"] = len(out_pcm) / SR
     stats["video_sec"] = float(Fraction(out_frames[0]) / fps)  # each frame of the output: the pieces and the copied runs
+
+    # The check of the file. Each encoded piece was decoded whole as it was made. A copied run is the bytes of the base,
+    # which decoded at the import. So a fault can be only where two parts meet: decode a window around each join and
+    # at the end, not the whole file (on a 31-minute episode the whole decode took 289 s, proof/speed.json).
+    windows = join_windows(joins, stats["video_sec"])
+    join_errors: List[str] = []
+    with ThreadPoolExecutor(max_workers=parallel) as pool:
+        futures = [pool.submit(window_errors, out_path, [w]) for w in windows]
+        for i, fut in enumerate(futures):
+            join_errors += fut.result()
+            if progress:
+                progress(0.88 + 0.10 * (i + 1) / max(1, len(futures)), f"Checking the joins: {i + 1} of {len(futures)}")
+    stats["decode_errors"] = (piece_errors + join_errors)[:5]
+    stats["checked"] = {"pieces": len(jobs), "joins": len(joins), "windows": len(windows),
+                        "seconds": round(sum(b - a for a, b in windows) + stats["encoded_sec"], 3)}
     if own_tmp:
         shutil.rmtree(work, ignore_errors=True)
     return stats

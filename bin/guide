@@ -27,6 +27,9 @@ LIMIT = 16384  # bytes of release/files/SKILL.md that the plugin studio's check 
 # A section of the tool guide that the Snappy guide keeps as a reference: its heading, its file, and the line that
 # stays under the heading. The line says when to read the file and names the tools of the section.
 MOVED = (
+    ("## Services: fast words", "services.md",
+     "Read `reference/services.md` when `list_services` says `transcriber` \"local\", or when the person asks about a key or a service. "
+     "It teaches `connect_service`, `choose_transcriber` and `forget_service`."),
     ("## Comments are asks", "comment-asks.md",
      "Read `reference/comment-asks.md` at the start of each turn when the project has open comments. "
      "It teaches `list_comments`, `reply_comment` and `resolve_comment`."),

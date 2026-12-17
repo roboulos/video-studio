@@ -450,11 +450,11 @@ BOX_PART = 0.18       # the room between the text and the edge of its box, as a 
 
 
 def font_files() -> List[str]:
-    """The paths of the font files. A CaptionError names the file that this Mac does not have."""
+    """The paths of the font files. A CaptionError names the file that this computer does not have."""
     paths = [os.path.join(FONT.folder, name) for name in FONT.files]
     for p in paths:
         if not os.path.exists(p):
-            raise CaptionError(f"the subtitle font {FONT.family} is not on this Mac: {p} is missing, so the export cannot burn subtitles")
+            raise CaptionError(f"the subtitle font {FONT.family} is not on this computer: {p} is missing, so the export cannot burn subtitles")
     return paths
 
 

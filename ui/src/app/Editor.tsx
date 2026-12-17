@@ -26,6 +26,7 @@ import { type PanelId, Rail, ToolPanel, parsePanel } from "./Rail"
 import { Script } from "./Script"
 import { SPEEDS, type Speed, Timeline } from "./Timeline"
 import { TitleBar } from "./TitleBar"
+import { ProvidersButton, ProvidersDialog } from "./Providers"
 
 export type Sel = { from: number; to: number } | null
 /** A selected time range of the timeline, in master seconds. */
@@ -80,6 +81,7 @@ export function Editor({ host, projectId, back, open, startAt }: { host: Host; p
   const [resetOpen, setResetOpen] = useState(false)
   const [tab, setTab] = useState("script")
   const [exporting, setExporting] = useState(false)
+  const [providers, setProviders] = useState(false)
   const [crop, setCrop] = useState<CropBox | null>(null)
   // The word that has its fix field open. The field belongs to the one selected word: another selection closes it.
   const [fixWord, setFixing] = useState<number | null>(null)
@@ -344,7 +346,9 @@ export function Editor({ host, projectId, back, open, startAt }: { host: Host; p
 
   const pipe = got(st.pipeline) ?? []
   const failed = pipe.find((s) => s.status === "failed")
-  const working = !failed && pipe.some((s) => s.status === "working" || s.status === "pending")
+  // A background step (the full-quality copy) does not hold the editor: the person edits on the preview meanwhile.
+  const working = !failed && pipe.some((s) => (s.status === "working" || s.status === "pending") && !s.background)
+  const behind = failed ? undefined : pipe.find((s) => s.background && (s.status === "working" || s.status === "pending"))
   // The ops of the agent that wear their mark (Live.tsx): for 30 s, and until the person saw them.
   const fresh = live.marks
   const ps = planStatus(st.plan, Date.now())
@@ -361,7 +365,7 @@ export function Editor({ host, projectId, back, open, startAt }: { host: Host; p
 
   return (
     <div className="flex h-dvh flex-col bg-background">
-      <TitleBar title={st.name} status={failed ? "Stopped" : working ? "Getting it ready" : "Saved"} tone={failed ? "stopped" : working ? "working" : "ok"} back={back} steps={hist}
+      <TitleBar title={st.name} status={failed ? "Stopped" : working ? "Getting it ready" : behind ? "Saved · making the full-quality copy " + Math.round(behind.progress * 100) + " %" : "Saved"} tone={failed ? "stopped" : working ? "working" : "ok"} back={back} steps={hist}
         origin={clip === null ? null : (
           <span data-clip-of="" className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
             {/* The name of the parent arrives with its state. Until then the header says that this is a clip. */}
@@ -377,6 +381,7 @@ export function Editor({ host, projectId, back, open, startAt }: { host: Host; p
         )}>
         {/* The clips of this video. A clip has no clips of its own, so its header has no such control. */}
         {st.clip === null ? <ClipsControl host={host} projectId={projectId} web={web} stamp={clipStamp} open={open} /> : null}
+        <ProvidersButton host={host} onOpen={() => setProviders(true)} compact />
         <Tooltip>
           <TooltipTrigger render={<Button variant="ghost" size="sm" onClick={() => host.ask("About the Video Studio project \u201c" + st.name + "\u201d (project_id " + projectId + "): ")} />}><MessageSquareIcon />Ask Claude</TooltipTrigger>
           <TooltipContent>{host.canAsk() ? "Start a message to Claude about this video" : "Copy a request about this video, to paste in your chat with Claude"}</TooltipContent>
@@ -464,6 +469,7 @@ export function Editor({ host, projectId, back, open, startAt }: { host: Host; p
       </AlertDialog>
       {making !== null ? <MakeClipDialog host={host} projectId={projectId} st={st} from={making.from} to={making.to} close={() => setMaking(null)} open={open} made={() => setClipStamp((n) => n + 1)} /> : null}
       {exporting ? <ExportDialog host={host} projectId={projectId} st={st} d={d} jobsTick={p.jobsTick} close={() => setExporting(false)} refresh={p.refresh} /> : null}
+      {providers ? <ProvidersDialog host={host} close={() => setProviders(false)} /> : null}
       <AlertDialog open={resetOpen} onOpenChange={setResetOpen}>
         <AlertDialogContent size="sm">
           <AlertDialogHeader>

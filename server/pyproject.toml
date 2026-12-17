@@ -4,7 +4,11 @@ version = "0.3.0"
 description = "Video Studio's engine: an MCP server that edits multi-camera talk recordings from notes and a script."
 requires-python = ">=3.12"
 dependencies = [
+  "assemblyai>=0.40",
+  "deepgram-sdk>=5",
+  "elevenlabs>=2",
   "faster-whisper>=1.2.1",
+  "keyring>=25",
   "mcp>=2.3,<3",
   "numpy>=2",
   "opentimelineio>=0.18",

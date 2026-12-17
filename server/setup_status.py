@@ -34,7 +34,7 @@ from pydantic import BaseModel
 
 ROOT = os.environ.get("STUDIO_ROOT", os.path.expanduser("~/.video-studio"))
 LOG = os.path.join(ROOT, "setup.log")
-STATE = os.path.join(ROOT, "setup.json")  # {"venv", "pid", "started"}: the newest sync that this Mac started
+STATE = os.path.join(ROOT, "setup.json")  # {"venv", "pid", "started"}: the newest sync that this computer started
 EXIT = os.path.join(ROOT, "setup.exit")   # the exit code of that sync, written by its shell when it ends
 LOCK = os.path.join(ROOT, "setup.lock")
 PROJECT = os.environ.get("VIDEO_STUDIO_FULL_PROJECT", os.path.dirname(os.path.abspath(__file__)))
@@ -42,7 +42,7 @@ VENV = os.environ.get("VIDEO_STUDIO_FULL_VENV", "")
 
 READY_MESSAGE = ("Video Studio is set up. Reconnect video-studio to load its tools: in Claude Code run /mcp, select "
                  "video-studio and reconnect, or restart Claude.")
-INSTRUCTIONS = ("Video Studio installs its engine once on this Mac (about 380 MB). Until that is done, this server has "
+INSTRUCTIONS = ("Video Studio installs its engine once on this computer (about 380 MB). Until that is done, this server has "
                 "one tool: video_studio_setup_status. Call it to see the progress, and tell the person in one sentence. "
                 "When its state is 'done', tell the person to reconnect video-studio (/mcp in Claude Code) or to "
                 "restart Claude. Then the editing tools are there.")
@@ -151,7 +151,7 @@ mcp = MCPServer("video-studio", instructions=INSTRUCTIONS, version="setup")
 @mcp.tool(name="video_studio_setup_status", title="Video Studio setup",
           annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False))
 def video_studio_setup_status() -> SetupStatus:
-    """The progress of the one-time setup of Video Studio on this Mac. When the state is 'done', the person must
+    """The progress of the one-time setup of Video Studio on this computer. When the state is 'done', the person must
     reconnect video-studio (/mcp in Claude Code) or restart Claude to get the editing tools."""
     return status()
 

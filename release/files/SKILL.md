@@ -38,7 +38,7 @@ Write the store with the ArtifactData tool. A path is `collection/doc_id`. Text 
 1. Call `list_projects`. When one project fits the ask, use it. When several fit, ask which one, in one question. When none fits, call `studio_next` and follow the loop.
 2. Set `meta/main` with the name of the recording.
 3. Call `open_editor` with the project id. Set `editor/link` to `{v: 1, project_id, url: <web_url>, at: <now>}`.
-4. An empty `web_url` shows that the studio does not run on this Mac. Tell the person.
+4. An empty `web_url` shows that the studio does not run on this computer. Tell the person.
 5. A message from the page with `{"kind": "handoff", ...}` can say that the link does not open. Then do step 3 again.
 
 ## The person sees you work
@@ -54,9 +54,9 @@ You lead the session. The person brings a video and opinions. You ask for what y
 
 ## The loop
 
-0. When the only `video-studio` tool is `video_studio_setup_status`, the engine installs on this Mac. Call it, say its `message`, and call it again until its `state` is `done`.
+0. When the only `video-studio` tool is `video_studio_setup_status`, the engine installs on this computer. Call it, say its `message`, and call it again until its `state` is `done`.
 1. Call `studio_next` (with `project_id` once there is one). Say its `say` in your own words, then do its `step`:
-   - `setting_up`: the first run on this Mac downloads the studio's tools. Say so once, with the percentage, and go on to `add_videos`: an import waits for the tools by itself.
+   - `setting_up`: the first run on this computer downloads the studio's tools. Say so once, with the percentage, and go on to `add_videos`: an import waits for the tools by itself.
    - `add_videos`: call `add_videos` with what the person is making as `purpose`. Hosts that can open a link show the studio's upload page, and the call returns the videos that arrived. Otherwise give the person `upload_url`. Wait until the person says that the video is there. Then call `add_videos` again with the same `session`. A link or a file path in the chat goes to `import_video` directly. Two to four files of one talk, one camera on each person, go to `import_cameras` with the name of each person: they become one project. If the person names an existing video, use that project.
    - `wait_for_import`: say what is happening (the step and its progress), wait about 15 seconds, call `studio_next` again. Never claim a video is ready before `studio_next` says so.
    - `setup_video`: call `setup_video`. The host shows one form: who each speaker is, fillers out, long pauses shorter. If the result has `questions` (the host has no forms, or nobody answered), ask them in the chat in one message. Then call `setup_video` again with `speaker_names`, `drop_fillers` and `tighten_pauses`. If nobody is there to answer, keep the speaker labels, remove the fillers, and say what you assumed. The person can name a speaker later ("the second voice is Guest"). Then call `name_speaker` with the speaker number and the name, and the script shows the name.
@@ -136,6 +136,10 @@ Read `reference/clips.md` before you make clips from a long video. It teaches `c
 ## Mistakes: retakes, false starts, repeats
 
 Read `reference/mistakes.md` when the person asks you to find mistakes. Read it also before you propose a cut that the person did not ask for. It teaches `propose_cuts`, `accept_ops` and `decline_ops`.
+
+## Services: fast words
+
+Read `reference/services.md` when `list_services` says `transcriber` "local", or when the person asks about a key or a service. It teaches `connect_service`, `choose_transcriber` and `forget_service`.
 
 ## Rules
 

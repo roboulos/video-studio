@@ -1,0 +1,45 @@
+# bin/storage-env (sourced, bash): where Video Studio keeps its media, scratch files, models and caches.
+# bin/video-studio-mcp and bin/test source it. "storage" in ~/.video-studio/config.json, or VIDEO_STUDIO_STORAGE,
+# names a folder on a mounted volume. Each run then keeps all of its files there: projects, uploads, renders, models,
+# temp files (TMPDIR, which ffmpeg, Python and the tests use), the Python environment and the caches of uv, npm and
+# Playwright. When that volume is not mounted or not writable, it stops with the reason: it never falls back to the
+# startup disk. With no storage set, the files stay in ~/.video-studio as before.
+# Custom code: no maintained tool chooses one data volume for a launcher and its child processes.
+vs_conf() { [ -f "$HOME/.video-studio/config.json" ] && /usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$HOME/.video-studio/config.json" "$1" 2>/dev/null || true; }
+VIDEO_STUDIO_STORAGE="${VIDEO_STUDIO_STORAGE:-$(vs_conf storage)}"
+if [ -n "$VIDEO_STUDIO_STORAGE" ]; then
+  vs_mount="$( { df -P "$VIDEO_STUDIO_STORAGE" 2>/dev/null || true; } | awk 'NR==2 {print $6}')"
+  if [ ! -d "$VIDEO_STUDIO_STORAGE" ] || [ -z "$vs_mount" ] || [ "$vs_mount" = "/" ] || [ "$vs_mount" = "/System/Volumes/Data" ]; then
+    echo "Video Studio stopped: its storage $VIDEO_STUDIO_STORAGE is not on a mounted drive (it is on '${vs_mount:-nothing}'). Connect the drive, then start Video Studio again. It does not use the startup disk instead." >&2
+    exit 1
+  fi
+  vs_probe="$VIDEO_STUDIO_STORAGE/.write-test.$$"
+  if ! ( : > "$vs_probe" ) 2>/dev/null; then
+    echo "Video Studio stopped: its storage $VIDEO_STUDIO_STORAGE is not writable. It does not use the startup disk instead." >&2
+    exit 1
+  fi
+  rm -f "$vs_probe"
+  export VIDEO_STUDIO_STORAGE
+  # A root that the caller gives (a test gives its own) stays when it is on the storage drive, and stops the start
+  # when it is not. A temp folder or an environment that is not on the drive (the system's TMPDIR) moves to the drive.
+  # True when the path (which need not exist yet) is inside the storage folder, after each link is followed.
+  vs_on_drive() { /usr/bin/python3 -c 'import os,sys; a,b=(os.path.realpath(p) for p in sys.argv[1:3]); sys.exit(0 if a.startswith(b + os.sep) else 1)' "$1" "$VIDEO_STUDIO_STORAGE"; }
+  if [ -n "${STUDIO_ROOT:-}" ]; then
+    if ! vs_on_drive "$STUDIO_ROOT"; then
+      echo "Video Studio stopped: STUDIO_ROOT $STUDIO_ROOT is not on the storage drive $VIDEO_STUDIO_STORAGE." >&2
+      exit 1
+    fi
+  else
+    export STUDIO_ROOT="$VIDEO_STUDIO_STORAGE/root"
+  fi
+  if [ -z "${TMPDIR:-}" ] || ! vs_on_drive "$TMPDIR"; then export TMPDIR="$VIDEO_STUDIO_STORAGE/tmp/"; fi
+  if [ -n "${VIDEO_STUDIO_VENV:-}" ] && ! vs_on_drive "$(dirname "$VIDEO_STUDIO_VENV")"; then unset VIDEO_STUDIO_VENV; fi
+  export UV_CACHE_DIR="$VIDEO_STUDIO_STORAGE/cache/uv"
+  export UV_PYTHON_INSTALL_DIR="$VIDEO_STUDIO_STORAGE/cache/uv-python"
+  export XDG_CACHE_HOME="$VIDEO_STUDIO_STORAGE/cache/xdg"
+  export HF_HOME="$VIDEO_STUDIO_STORAGE/cache/huggingface"
+  export npm_config_cache="$VIDEO_STUDIO_STORAGE/cache/npm"
+  export PLAYWRIGHT_BROWSERS_PATH="$VIDEO_STUDIO_STORAGE/cache/playwright"
+  export VIDEO_STUDIO_VENV="${VIDEO_STUDIO_VENV:-$VIDEO_STUDIO_STORAGE/venv/$(basename "$ROOT")}"
+  mkdir -p "$STUDIO_ROOT" "$TMPDIR" "$UV_CACHE_DIR" "$XDG_CACHE_HOME" "$npm_config_cache"
+fi

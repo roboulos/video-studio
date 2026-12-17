@@ -92,7 +92,7 @@ export function useProject(host: Host, projectId: string) {
     })
   }, [refresh])
 
-  // The studio says when the project or one of its jobs changes, from any process on this Mac.
+  // The studio says when the project or one of its jobs changes, from any process on this computer.
   const web = loaded.status === "ready" ? loaded.st.web : null
   const origin = web instanceof Unread || web === null ? "" : web.origin
   const token = web instanceof Unread || web === null ? "" : web.token

@@ -1,0 +1,17 @@
+#!/bin/bash
+# Runs the server tests (pytest) and, with "ui", the page tests (Playwright), with the storage of bin/storage-env: their
+# videos, temp folders, environment and browsers go to that drive, never to the startup disk when a storage is set.
+# Usage: bin/test [pytest args]    bin/test ui [playwright args]
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+source "$ROOT/bin/storage-env"
+export UV_PROJECT_ENVIRONMENT="${VIDEO_STUDIO_TEST_VENV:-${VIDEO_STUDIO_STORAGE:-$HOME/.video-studio}/venv/test-$(basename "$ROOT")}"
+if [ "${1:-}" = "ui" ]; then
+  shift
+  uv sync --quiet --project "$ROOT/server" --group dev
+  cd "$ROOT/ui" && [ -d node_modules ] || npm ci --no-audit --no-fund
+  npx playwright install chromium >/dev/null
+  VIDEO_STUDIO_VENV="$UV_PROJECT_ENVIRONMENT" exec npx playwright test "$@"
+fi
+cd "$ROOT/server" && exec uv run --quiet --group dev pytest -q -p no:cacheprovider "$@"

@@ -1,5 +1,5 @@
 """
-words_check.py: a second opinion on the doubtful words of a transcript, on this Mac.
+words_check.py: a second opinion on the doubtful words of a transcript, on this computer.
 
 The transcriber gives each word a confidence, and a wrong word of the subtitles is nearly always one with a low
 confidence (round 9: one word written as two). The agent cannot listen. So for each doubtful word the local

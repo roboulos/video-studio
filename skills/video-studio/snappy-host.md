@@ -36,7 +36,7 @@ Write the store with the ArtifactData tool. A path is `collection/doc_id`. Text 
 1. Call `list_projects`. When one project fits the ask, use it. When several fit, ask which one, in one question. When none fits, call `studio_next` and follow the loop.
 2. Set `meta/main` with the name of the recording.
 3. Call `open_editor` with the project id. Set `editor/link` to `{v: 1, project_id, url: <web_url>, at: <now>}`.
-4. An empty `web_url` shows that the studio does not run on this Mac. Tell the person.
+4. An empty `web_url` shows that the studio does not run on this computer. Tell the person.
 5. A message from the page with `{"kind": "handoff", ...}` can say that the link does not open. Then do step 3 again.
 
 ## The person sees you work

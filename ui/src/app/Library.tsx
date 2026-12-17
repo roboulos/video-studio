@@ -1,7 +1,7 @@
 // The library: add a video (drop, choose, or paste a link) and every video as a card. A new video opens in the
 // editor as soon as its import starts: the editor shows the import's steps live.
 import { useCallback, useEffect, useRef, useState } from "react"
-import { ClapperboardIcon, Trash2Icon, UploadIcon } from "lucide-react"
+import { ClapperboardIcon, Trash2Icon, UploadIcon, ZapIcon } from "lucide-react"
 import { toast } from "sonner"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
@@ -13,6 +13,7 @@ import type { Host } from "../host"
 import { clock } from "../model"
 import { ImportCamerasDialog, isCameraCount } from "./ImportCameras"
 import { TitleBar } from "./TitleBar"
+import { ProvidersButton, ProvidersDialog, type Services, useServices, Where } from "./Providers"
 
 /** One project of list_projects. clip_of is the id of the video that a clip is a part of. A whole video has null,
  *  and a studio before clips sends no such field. */
@@ -28,6 +29,30 @@ function useWeb(host: Host) {
   const [web, setWeb] = useState<Web | null | "loading">("loading")
   useEffect(() => { host.call("studio_info", {}).then((i: any) => setWeb(i && typeof i.origin === "string" ? { origin: i.origin, token: i.token } : null)) }, [host])
   return web
+}
+
+/** Where the words come from. Without a key the person's computer does it, slowly, so the note opens Providers. */
+function WordsNote({ services, manage }: { services: Services | null; manage: () => void }) {
+  if (services === null) return null
+  const name = services.services.find((x) => x.id === services.transcriber)?.name
+  if (services.transcriber !== "local") {
+    return (
+      <p data-words-by={services.transcriber} className="-mt-2 flex items-center gap-1.5 text-[13.5px] text-muted-foreground">
+        <ZapIcon className="size-3.5 text-success" aria-hidden="true" />{name} transcribes your videos in seconds.
+        <button type="button" className="underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring" onClick={manage}>Providers</button>
+      </p>
+    )
+  }
+  return (
+    <div data-words-by="local" role="note" className="flex items-center gap-3 rounded-xl border bg-card px-4 py-3">
+      <ZapIcon className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <strong className="text-[13.5px] font-semibold">Bring your own keys</strong>
+        <span className="text-[12.5px] text-muted-foreground">Without a key, {Where(services) === "Your computer" ? "your computer" : Where(services)} does the slow jobs as a backup: many minutes for each video. Add a Deepgram key and the words arrive in seconds.</span>
+      </div>
+      <Button size="sm" onClick={manage}>Add keys</Button>
+    </div>
+  )
 }
 
 /** Drop, choose or paste a link. Calls onStarted with the new project id as soon as the import starts. */
@@ -171,16 +196,21 @@ function Card({ r, clips, web, host, open, removed }: { r: Row
 
 export function Library({ host, open }: { host: Host; open: (id: string) => void }) {
   const web = useWeb(host)
+  const { services } = useServices(host)
+  // ?providers=1 opens the Providers view at once: a link that Claude can give, to the keys.
+  const [providers, setProviders] = useState(() => new URLSearchParams(location.search).get("providers") === "1")
   const [rows, setRows] = useState<Row[] | "loading">("loading")
   const load = useCallback(() => host.call("list_projects", {}).then((r: Row[]) => setRows(r)), [host])
   useEffect(() => { load() }, [load])
   return (
     <div className="flex h-dvh flex-col bg-background">
-      <TitleBar title="Video Studio" status="On this Mac" />
+      <TitleBar title="Video Studio" status={"On " + (Where(services) === "Your computer" ? "your computer" : Where(services))}><ProvidersButton host={host} onOpen={() => setProviders(true)} /></TitleBar>
+      {providers ? <ProvidersDialog host={host} close={() => setProviders(false)} /> : null}
       <main className="flex flex-1 justify-center overflow-auto bg-[var(--vs-canvas)] px-6 py-12">
         <div className="flex w-full max-w-[720px] flex-col gap-4">
           <h1 className="text-[22px] font-semibold tracking-tight">Add a video</h1>
-          <p className="-mt-2 text-[13.5px] text-muted-foreground">It is prepared and transcribed on this Mac. Then you cut it by its words, or tell Claude what to change.</p>
+          <p className="-mt-2 text-[13.5px] text-muted-foreground">It is prepared and transcribed. Then you cut it by its words, or tell Claude what to change.</p>
+          <WordsNote services={services} manage={() => setProviders(true)} />
           <AddPanel host={host} web={web} session={null} onStarted={(id) => open(id)} big />
           {rows === "loading" ? <div className="grid grid-cols-3 gap-3 pt-6">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-48 rounded-xl" />)}</div> : null}
           {rows !== "loading" && rows.length ? (

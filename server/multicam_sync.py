@@ -228,7 +228,7 @@ def master_podcast_broadcast_chain(
     2. 220 Hz -2.5 dB bell (removes boxy desk/room mud)
     3. 3.5 kHz +2.0 dB presence lift + 8.5 kHz +1.4 dB studio condenser air
     4. Gentle 3:1 vocal leveling compressor
-    5. Two-pass EBU R128 loudness normalization (-16.0 LUFS, -1.5 dBTP)
+    5. EBU R128 loudness to the target (-16.0 LUFS) by one measure (ebur128) and one gain, then a limiter (-1.5 dBTP)
     """
     n_orig = len(samples)
     if n_orig == 0:
@@ -249,38 +249,27 @@ def master_podcast_broadcast_chain(
         scale = (0.50 / pk) if pk > 1e-6 else 1.0
         _write_wav_i16(in_wav, np.clip(samples * scale, -0.98, 0.98), sr)
 
-        # Pass 1: measure EBU R128 loudness stats after EQ + vocal compression
+        # Pass 1: the EBU R128 integrated loudness after EQ + vocal compression, by ebur128 at the sound's own rate.
+        # loudnorm resamples to 192 kHz in each pass: its two passes took 42 s of the 49-second mix of a 31-minute talk
+        # on two cameras (17 Dec 2026); this measure and the gain below take about 9 s.
         p1 = subprocess.run(
-            [
-                "ffmpeg", "-hide_banner", "-i", in_wav,
-                "-af", f"{eq_comp},loudnorm=I={target_lufs:.1f}:TP={true_peak_dbtp:.1f}:LRA=8.0:print_format=json",
-                "-f", "null", "-",
-            ],
+            ["ffmpeg", "-hide_banner", "-nostats", "-i", in_wav, "-af", f"{eq_comp},ebur128=framelog=quiet", "-f", "null", "-"],
             capture_output=True,
             text=True,
         )
-        m = re.search(r"\{\s*\"input_i\"[\s\S]*?\}", p1.stderr)
+        summary = p1.stderr[p1.stderr.rfind("Summary:"):]
+        m = re.search(r"I:\s+(-?(?:[\d.]+|inf)) LUFS", summary)
         if p1.returncode != 0 or not m:
-            raise RuntimeError(f"ffmpeg loudnorm pass 1 failed (code {p1.returncode}): {p1.stderr[-300:]}")
-        stats = json.loads(m.group(0))
-        ii = float(stats["input_i"])
-        itp = float(stats["input_tp"])
-        ilra = float(stats["input_lra"])
-        ith = float(stats["input_thresh"])
-        off = float(stats["target_offset"])
-        if np.isfinite(ii) and np.isfinite(itp) and ii > -70.0:
-            loudnorm_2 = (
-                f"loudnorm=I={target_lufs:.1f}:TP={true_peak_dbtp:.1f}:LRA=8.0:"
-                f"measured_I={ii:.2f}:measured_TP={itp:.2f}:measured_LRA={ilra:.2f}:"
-                f"measured_thresh={ith:.2f}:offset={off:.2f}:linear=true"
-            )
-        else:
-            loudnorm_2 = f"loudnorm=I={target_lufs:.1f}:TP={true_peak_dbtp:.1f}:LRA=8.0"
-
+            raise RuntimeError(f"ffmpeg ebur128 measure failed (code {p1.returncode}): {p1.stderr[-300:]}")
+        ii = float(m.group(1))
+        # Pass 2: one gain to the target, then the limiter keeps the peaks under the ceiling. It works at 4 times the
+        # rate, as BS.1770 measures a true peak: at the sound's own rate the peaks between samples went over 0 dBTP.
+        # Silence keeps its level.
+        gain_db = target_lufs - ii if np.isfinite(ii) and ii > -70.0 else 0.0
         limit_lin = float(10.0 ** (true_peak_dbtp / 20.0))
         raw_out = subprocess.check_output([
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", in_wav,
-            "-af", f"{eq_comp},{loudnorm_2},alimiter=limit={limit_lin:.4f}:level=false",
+            "-af", f"{eq_comp},volume={gain_db:.2f}dB,aresample={sr * 4},alimiter=limit={limit_lin:.4f}:level=false,aresample={sr}",
             "-ac", "1", "-ar", str(sr), "-f", "f32le", "-",
         ])
         mastered = np.frombuffer(raw_out, dtype=np.float32).copy()

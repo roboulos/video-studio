@@ -21,6 +21,8 @@ The person has a new recording. You bring it in, you learn who talks, and you ke
 
 Ask these one at a time. Skip a question when her message already answers it.
 
+0. **Fast words.** (only when `list_services` says `transcriber` "local") "Shall we connect Deepgram first? Then the words arrive in seconds instead of many minutes." Recommend yes. On yes, call `connect_service` and wait until it says connected. On no, go on.
+
 1. **One file or one per camera?** "Is it one video, or one file for each camera?" Recommend one video, unless she says that she filmed with a phone or a camera on each person. Two to four cameras of one talk become one episode.
 2. **Where are the files?** "Where is the video: on this computer, in Google Drive, or a link?" Recommend the upload page: it works from each computer.
    - The upload page: call `add_videos` with what she makes as `purpose`. Give her the page, or let the host open it. Wait until she says that the video is there, then call `add_videos` again with the same `session`.
@@ -64,3 +66,5 @@ Say in two lines what is in the studio now: the episode name, its length, who ta
 - `get_frame`: one picture, with the speaker at that time.
 - `open_editor`: the editor, so that she sees the video.
 - `list_projects`: the episode and its cameras after the import.
+- `list_services`: the transcriber of the next import (a service, or this computer).
+- `connect_service`: the page where she connects Deepgram.

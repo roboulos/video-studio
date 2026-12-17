@@ -57,7 +57,8 @@ export class Unread { constructor(public path: string, public reason: string) {}
 /** The value when it was read, else null (absent or unreadable; an Unread is also listed in State.unread). */
 export function got<T>(v: T | null | Unread): T | null { return v instanceof Unread ? null : v; }
 
-export type Step = { id: string; label: string; status: "pending" | "working" | "done" | "skipped" | "failed" | "unknown"; detail: string; progress: number };
+/** background: a step that runs after the project is ready to edit (the full-quality copy of a talk on cameras). */
+export type Step = { id: string; label: string; status: "pending" | "working" | "done" | "skipped" | "failed" | "unknown"; detail: string; progress: number; background: boolean };
 export type Voice = { name: string; color: string; key: string };
 export type State = {
   id: string; name: string; duration: number; cameras: Camera[]; words: Word[]; shots: Shot[]; ops: Op[];
@@ -128,7 +129,7 @@ export function parseState(raw: unknown): State {
     naming: o.naming === "unnamed" || o.naming === "named" || o.naming === "not-tracked" ? o.naming : "unknown",
     pipeline: opt(o.pipeline, "pipeline", (x: any[]) => x.map((s, k) => ({ id: str(s.id, `pipeline[${k}].id`), label: str(s.label, `pipeline[${k}].label`),
       detail: str(s.detail, `pipeline[${k}].detail`), progress: num(s.progress, `pipeline[${k}].progress`),
-      status: stepStates.includes(s.status) ? s.status : "unknown" }))),
+      status: stepStates.includes(s.status) ? s.status : "unknown", background: s.background === true }))),
     suggestions: opt(o.suggestions, "suggestions", (x) => ({ fillers: num(x.fillers, "suggestions.fillers"), pauses: num(x.pauses, "suggestions.pauses") })),
     shape: opt(o.shape, "shape", (x) => ("w" in x ? { w: num(x.w, "shape.w"), h: num(x.h, "shape.h") } : null)),
     web: opt(o.web, "web", (x) => ("origin" in x ? { origin: str(x.origin, "web.origin"), token: str(x.token, "web.token") } : null)),

@@ -62,13 +62,23 @@ def _ffmpeg_dir() -> Optional[str]:
     return d if os.path.exists(os.path.join(d, "ffmpeg")) and os.path.exists(os.path.join(d, "ffprobe")) else None
 
 
+def _local_words() -> bool:
+    """True when this computer transcribes (no service is connected, or the person chose "local"). Only then does it need
+    the local Whisper, which is 1622 MB."""
+    try:
+        import services
+        return services.transcriber() == "local"
+    except Exception:
+        return True
+
+
 def parts() -> List[Part]:
+    words = os.path.exists(os.path.join(WHISPER, "model.bin"))
     return [
         Part(id="ffmpeg", label="Video tools", ready=_ffmpeg_dir() is not None, mb=98),
         Part(id="speakers", label="Speaker finder", ready=os.path.exists(SEGMENTATION), mb=7),
         Part(id="embeddings", label="Voice matcher", ready=os.path.exists(EMBEDDING), mb=27),
-        Part(id="words", label="Transcriber", ready=os.path.exists(os.path.join(WHISPER, "model.bin")), mb=1622),
-    ]
+    ] + ([Part(id="words", label="Transcriber", ready=words, mb=1622)] if words or _local_words() else [])
 
 
 def use_ffmpeg() -> bool:

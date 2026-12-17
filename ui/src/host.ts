@@ -26,6 +26,8 @@ export interface Host {
   address(key: string, value: string | null): void;
   /** The project the opening tool call named; null when the host opened the library. */
   projectId(): Promise<string | null>;
+  /** Open a page of this computer (the connect page of a service) in the person's browser. */
+  openLink(url: string): Promise<void>;
 }
 
 /** The road that a request for Claude took. "failed": no road worked, and a toast said why. */
@@ -97,6 +99,11 @@ export async function connectMcpApp(): Promise<Host> {
     async fullscreen() { await app.requestDisplayMode({ mode: "fullscreen" }); },
     address() { /* The frame's address belongs to the host: the person never sees it, and a reload is the host's. */ },
     projectId() { return idReady; },
+    async openLink(url) {
+      // A chat host opens a link for its frame (ui/open-link). A host without it: a new tab, which a frame may refuse.
+      if (app.getHostCapabilities()?.openLinks) { await app.openLink({ url }); return; }
+      window.open(url, "_blank", "noopener");
+    },
   };
 }
 
@@ -153,5 +160,6 @@ export async function connectWeb(token: string, projectId: string | null): Promi
     async fullscreen() {},
     address,
     async projectId() { return projectId; },
+    async openLink(url) { window.open(url, "_blank", "noopener"); },
   };
 }
